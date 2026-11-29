@@ -898,9 +898,41 @@ root.addEventListener('input', (e) => {
 
 /* ---------------- 启动 ---------------- */
 
+// 全局错误兜底：任何未捕获错误都显示在页面上，绝不留白屏
+window.addEventListener('error', (e) => {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;background:#fff0f0;color:#b00;padding:10px 14px;font:13px monospace;z-index:99999;border-top:2px solid #b00;max-height:35vh;overflow:auto;';
+  box.textContent = '运行错误：' + (e.message || '未知') + ' @ ' + (e.filename || '') + ':' + (e.lineno || '');
+  document.body.appendChild(box);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;background:#fff8e0;color:#840;padding:10px 14px;font:13px monospace;z-index:99999;border-top:2px solid #e80;';
+  box.textContent = '异步错误：' + String(e.reason?.message || e.reason || '未知');
+  document.body.appendChild(box);
+});
+
+function safeRender() {
+  try { render(); }
+  catch (err) {
+    root.innerHTML = `<div style="padding:30px;font-family:monospace;color:#b00;background:#fff">
+      <h2>渲染失败（错误已捕获，不再白屏）</h2>
+      <pre style="white-space:pre-wrap;font-size:13px">${escapeHtml(err?.stack || String(err))}</pre>
+      <button class="btn" onclick="localStorage.removeItem('xuexi-system-course-md');localStorage.removeItem('xuexi-system-state-v1');location.reload()">清除本地数据并重载</button>
+    </div>`;
+  }
+}
+
 const savedMd = localStorage.getItem('xuexi-system-course-md');
 if (savedMd) {
-  try { loadMarkdown(savedMd); } catch { render(); }
+  try { loadMarkdown(savedMd); }
+  catch (err) {
+    // 旧存档与新代码不兼容：清掉坏数据，回到欢迎页，而不是白屏
+    console.error('加载存档失败', err);
+    try { localStorage.removeItem('xuexi-system-course-md'); localStorage.removeItem('xuexi-system-state-v1'); } catch {}
+    course = null; state = null;
+    safeRender();
+  }
 } else {
-  render();
+  safeRender();
 }

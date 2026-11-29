@@ -590,3 +590,34 @@ button { cursor: pointer; }
   .topbar { flex-wrap: wrap; height: auto; padding: 10px 16px; gap: 10px; }
   .course-select { order: 3; max-width: 100%; }
 }
+
+/* ===== 学习路径进度：章节 → 全书综合检测 → 清错题 → 大检测 ===== */
+.study-path {
+  border: 1px solid var(--line); border-radius: 12px;
+  background: linear-gradient(180deg, #fbfcff, #fff);
+  padding: 10px 14px; margin-bottom: 18px;
+}
+.study-path .path-now {
+  font-size: 13px; font-weight: 700; color: var(--primary-deep);
+  margin-bottom: 8px;
+}
+.study-path .path-steps {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--dim);
+}
+.study-path .path-steps span {
+  padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
+  background: #fff;
+}
+.study-path .path-steps span.done { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+.study-path .path-steps span.now { color: #fff; border-color: var(--primary); background: var(--primary); font-weight: 700; }
+.study-path .path-steps i { font-style: normal; color: var(--dim); }
+
+/* ===== 阶段门：一步一步往前带 ===== */
+.gate-view .gate-check {
+  display: flex; flex-direction: column; gap: 10px;
+  margin: 16px 0 8px; padding: 16px 18px;
+  border: 1px solid var(--line); border-radius: 12px; background: #fff;
+}
+.gate-check > div { color: var(--dim); font-size: 14px; }
+.gate-check > div.ok { color: var(--ok); font-weight: 600; }

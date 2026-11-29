@@ -46,7 +46,57 @@ function freshLevelState(unlocked) {
     cardsRead: {},
     // 卡片级循环：逐张学过的卡片 id（section 级标记由它推导，兼容旧存档）
     readCardIds: [],
+    // 全书综合检测（期中/期末）是否已完成——大检测前置条件之一
+    comprehensiveDone: false,
   };
+}
+
+const COMPREHENSIVE_TYPES = ['midterm', 'final', 'comprehensive'];
+export function isComprehensiveQuestion(q) {
+  return !!q && COMPREHENSIVE_TYPES.includes(q.sectionType);
+}
+
+/** 全书综合检测题：先期中、后期末，再其它综合（按原文顺序） */
+export function comprehensiveQuestions(course, levelId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  if (!lv) return [];
+  return lv.questions
+    .map((q, i) => ({ q, i }))
+    .filter(({ q }) => isComprehensiveQuestion(q))
+    .sort((a, b) => COMPREHENSIVE_TYPES.indexOf(a.q.sectionType) - COMPREHENSIVE_TYPES.indexOf(b.q.sectionType) || a.i - b.i)
+    .map(({ q }) => q);
+}
+
+export function isComprehensiveDone(state, course, levelId = state.levelId) {
+  const qs = comprehensiveQuestions(course, levelId);
+  if (!qs.length) return true; // 没有综合题则此步自动满足
+  const ls = state.levelStates[levelId];
+  return qs.every((q) => ls.studiedIds.includes(q.id));
+}
+
+/** 各章（卡片+章末）是否全部学完——全书综合检测的前置条件 */
+export function chaptersAllDone(state, course, levelId = state.levelId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  const ls = state.levelStates[levelId];
+  if (!lv || !ls) return false;
+  const chapterSections = lv.sections.filter((s) =>
+    s.type === 'chapter' || (s.cardIds && s.cardIds.length) || lv.cards.some((c) => c.sectionId === s.id)
+  );
+  if (!chapterSections.length) return false;
+  return chapterSections.every((s) => {
+    const cards = lv.cards.filter((c) => c.sectionId === s.id);
+    const cardsOk = cards.length === 0 ||
+      cards.every((c) => (ls.readCardIds || []).includes(c.id)) ||
+      !!(ls.cardsRead && ls.cardsRead[s.id]);
+    const qs = lv.questions.filter((q) => q.sectionId === s.id && !isComprehensiveQuestion(q));
+    return cardsOk && qs.every((q) => ls.studiedIds.includes(q.id));
+  });
+}
+
+export function markComprehensiveDone(state) {
+  const ls = state.levelStates[state.levelId];
+  ls.comprehensiveDone = true;
+  saveState(state);
 }
 
 /* ---------------- 卡片级学习单元 ---------------- */
@@ -208,7 +258,11 @@ export function levelQuestions(course, levelId) {
 
 export function getQueue(state, course, mode = state.current.mode) {
   const qs = levelQuestions(course, state.levelId);
-  if (mode === 'study' || mode === 'grand') return qs.map((q) => q.id);
+  // 章节学习队列不含综合题：综合题属于独立的「全书综合检测」环节
+  if (mode === 'study') return qs.filter((q) => !isComprehensiveQuestion(q)).map((q) => q.id);
+  // 全书综合检测：先期中、后期末
+  if (mode === 'comprehensive') return comprehensiveQuestions(course, state.levelId).map((q) => q.id);
+  if (mode === 'grand') return qs.map((q) => q.id);
   const ls = state.levelStates[state.levelId];
   return [...(ls?.wrongIds || [])];
 }
@@ -236,12 +290,13 @@ export function switchMode(state, mode) {
 /** 学习模式下前进：章节末尾若有本章错题，先重做一遍 */
 export function nextStudyId(state, course) {
   const ls = state.levelStates[state.levelId];
-  const queue = getQueue(state, course, 'study');
+  const queue = getQueue(state, course, state.current.mode === 'comprehensive' ? 'comprehensive' : 'study');
   const curIdx = queue.indexOf(state.current.qid);
   const next = curIdx >= 0 ? queue[curIdx + 1] : queue[0];
   const curQ = findQuestion(course, state.current.qid);
   const nextQ = findQuestion(course, next);
   if (
+    state.current.mode === 'study' &&
     curQ && nextQ &&
     curQ.sectionId !== nextQ.sectionId &&
     ls.chapterReviewIds.length
@@ -476,12 +531,15 @@ export function finishGrandCheck(state, course) {
   const all = levelQuestions(course, state.levelId).map((q) => q.id);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   const wrongCleared = ls.wrongIds.length === 0;
-  if (allDone && wrongCleared) {
+  const chapters = chaptersAllDone(state, course);
+  const comprehensive = isComprehensiveDone(state, course);
+  if (allDone && wrongCleared && chapters && comprehensive) {
     ls.grandDone = true;
     ls.grandWrongCleared = true;
+    ls.comprehensiveDone = true;
   }
   saveState(state);
-  return { allDone, wrongCleared, grandDone: ls.grandDone };
+  return { allDone, wrongCleared, chapters, comprehensive, grandDone: ls.grandDone };
 }
 
 export function checkLevelClear(state, course, levelId = state.levelId) {
@@ -492,7 +550,9 @@ export function checkLevelClear(state, course, levelId = state.levelId) {
   const studied = all.length > 0 && all.every((id) => ls.studiedIds.includes(id));
   const wrongCleared = ls.wrongIds.length === 0;
   const grand = ls.grandDone && ls.grandWrongCleared;
-  const cleared = studied && wrongCleared && grand;
+  const chapters = chaptersAllDone(state, course, levelId);
+  const comprehensive = isComprehensiveDone(state, course, levelId);
+  const cleared = studied && wrongCleared && grand && chapters && comprehensive;
   if (cleared && !ls.cleared) {
     ls.cleared = true;
     const idx = course.levels.findIndex((l) => l.id === levelId);
@@ -505,6 +565,8 @@ export function checkLevelClear(state, course, levelId = state.levelId) {
     studied,
     wrongCleared,
     grand,
+    chapters,
+    comprehensive,
     studiedCount: all.filter((id) => ls.studiedIds.includes(id)).length,
     total: all.length,
     wrongCount: ls.wrongIds.length,

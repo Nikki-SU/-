@@ -50,13 +50,16 @@ function freshLevelState(unlocked) {
 /** 标记某节的卡片已学完（学习流程：先看卡片才能做题） */
 export function markCardsRead(state, sectionId) {
   const ls = state.levelStates[state.levelId];
-  if (sectionId) ls.cardsRead[sectionId] = true;
+  if (sectionId) {
+    if (!ls.cardsRead) ls.cardsRead = {}; // 兼容旧存档
+    ls.cardsRead[sectionId] = true;
+  }
   saveState(state);
 }
 
 export function areCardsRead(state, sectionId) {
   const ls = state.levelStates[state.levelId];
-  return !!ls.cardsRead[sectionId];
+  return !!(ls.cardsRead && ls.cardsRead[sectionId]); // 兼容旧存档：缺字段视为未读
 }
 
 /** 某节是否还有卡片（无卡片的节如章末/综合直接可刷） */
@@ -89,11 +92,20 @@ export function loadState(course) {
     const saved = JSON.parse(raw);
     if (saved.version !== 1) return createInitialState(course);
     const base = createInitialState(course);
+    // 必须深合并每个 levelState：旧版存档没有 cardsRead 等新字段，
+    // 浅合并会让 saved.levelStates[id] 整个覆盖 base，导致新字段缺失 → areCardsRead 崩溃 → 白屏。
+    const mergedLevelStates = {};
+    for (const id of Object.keys(base.levelStates)) {
+      mergedLevelStates[id] = {
+        ...base.levelStates[id],
+        ...(saved.levelStates?.[id] || {}),
+      };
+    }
     const merged = {
       ...base,
       ...saved,
       settings: { ...base.settings, ...(saved.settings || {}) },
-      levelStates: { ...base.levelStates, ...(saved.levelStates || {}) },
+      levelStates: mergedLevelStates,
       attempts: saved.attempts || {},
     };
     if (!course.levels.some((l) => l.id === merged.levelId)) merged.levelId = course.levels[0].id;

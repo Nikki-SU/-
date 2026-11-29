@@ -105,7 +105,8 @@ function loadMarkdown(md) {
     engine.saveState(state);
   }
   try { localStorage.setItem('xuexi-system-course-md', md); } catch { /* 忽略配额错误 */ }
-  ui.view = 'question';
+  // 学习流程：进来先学卡片（全书概览/逻辑），不是直接刷题
+  ui.view = 'cards';
   ui.sectionId = null;
   ui.cardId = null;
   ui.feedback = null;
@@ -115,7 +116,7 @@ function loadMarkdown(md) {
   const first = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
   state.current = { mode: 'study', qid: null, index: 0 };
   if (first.questions.length) state.current.qid = first.questions[0].id;
-  const firstSection = first.sections.find((s) => s.type === 'overview' || s.type === 'logic') || first.sections[0];
+  const firstSection = first.sections.find((s) => s.type === 'overview') || first.sections[0];
   ui.sectionId = firstSection ? firstSection.id : null;
   engine.saveState(state);
   render();
@@ -259,10 +260,48 @@ function renderSidebar(lv) {
 function renderMain(lv, q) {
   if (ui.view === 'levelcleared') return renderLevelCleared(lv);
   if (ui.view === 'granddone') return renderGrandDone(lv);
-  if (ui.view === 'cards' || ui.view === 'section') return renderCardsView(lv);
+  if (ui.view === 'section') return renderOutlineView(lv);
+  if (ui.view === 'cards') return renderCardsView(lv);
   return renderQuestionView(lv, q);
 }
 
+/** 课程目录：按学习流程顺序列出各节，标出已学卡片/刷题进度 */
+function renderOutlineView(lv) {
+  const rows = lv.sections.map((s, i) => {
+    const read = engine.areCardsRead(state, s.id);
+    const hasCards = engine.sectionHasCards(course, lv.id, s.id);
+    const qDone = s.questionIds.filter((id) => state.attempts[id]).length;
+    const step = s.type === 'overview' ? '先看全书概览' :
+      s.type === 'logic' ? '再理清全书逻辑' :
+      s.type === 'chapterEnd' ? '章末练习' :
+      /midterm/.test(s.type) ? '期中综合' :
+      /final/.test(s.type) ? '期末综合' :
+      '学卡片 → 做例题习题';
+    return `<button class="outline-row" data-act="open-section" data-section="${s.id}">
+      <span class="outline-num">${i + 1}</span>
+      <span class="outline-main"><b>${escapeHtml(s.title)}</b><small>${step}</small></span>
+      <span class="outline-state">${hasCards ? (read ? '卡片✓' : '待学卡片') : ''} ${qDone}/${s.questionIds.length} 题</span>
+    </button>`;
+  }).join('');
+  return `
+    <div class="study-view">
+      <div class="view-head">
+        <div>
+          <div class="eyebrow">${lv.name} · 学习路线</div>
+          <h2>课程目录</h2>
+          <p class="dim flow-hint">按顺序学：概览 → 逻辑 → 每章（先卡片后做题）→ 章末 → 综合。错题本随时可进，大检测要等全部学完并清完错题才开放。</p>
+        </div>
+      </div>
+      <div class="outline-list">${rows}</div>
+    </div>
+  `;
+}
+
+/**
+ * 学习流程第一步：学卡片。
+ * 用户要求的学习顺序：先看本章卡片（图文+例子）→ 才做题。
+ * 所以学习模式下，每章必须先到这里把卡片学完，才能点"开始做题"进入练习。
+ */
 function renderCardsView(lv) {
   const section = lv.sections.find((s) => s.id === ui.sectionId);
   let cards = [];
@@ -270,32 +309,38 @@ function renderCardsView(lv) {
     cards = section.cardIds.map((id) => lv.cards.find((c) => c.id === id)).filter(Boolean);
     if (!cards.length) cards = lv.cards.filter((c) => c.sectionId === section.id);
   }
-  if (!cards.length) cards = lv.cards;
+  if (!cards.length && section && (section.type === 'chapter' || section.type === 'overview' || section.type === 'logic')) {
+    // 章节若无专属卡片，展示本级全部卡片（题库里卡片集中在章首，题目在"本章例题与习题"后）
+    cards = lv.cards;
+  }
   const title = section ? section.title : '学习卡片';
   const sectionText = section ? section.lines.join('\n').trim() : '';
+  const hasCards = cards.length > 0;
+  const read = section ? engine.areCardsRead(state, section.id) : false;
+  const idx = lv.sections.findIndex((s) => s.id === ui.sectionId);
+  const total = lv.sections.length;
   return `
     <div class="study-view">
       <div class="view-head">
         <div>
-          <div class="eyebrow">${lv.name} · ${section ? '章节' : '卡片'}</div>
+          <div class="eyebrow">${lv.name} · 第 ${idx + 1} / ${total} 节 · 第一步：学知识</div>
           <h2>${escapeHtml(title)}</h2>
+          <p class="dim flow-hint">${hasCards ? '先读懂下面的知识卡片（含例子），学完再去做题——不会知识点就做题是学不进去的。' : '这一节没有新卡片，可直接做题。'}</p>
         </div>
-        <button class="btn ghost" data-act="start-studying">进入刷题 →</button>
+        <button class="btn ghost" data-act="show-outline">课程目录</button>
       </div>
       ${sectionText ? `<div class="prose-card">${rich(sectionText)}</div>` : ''}
-      ${cards.map((c) => {
-        const qs = c.questionIds.map((id) => findQuestion(course, id)).filter(Boolean);
-        return `<article class="learn-card">
-          <div class="learn-card-head"><span class="dot"></span>${escapeHtml(c.title)}</div>
+      ${cards.map((c, i) => `
+        <article class="learn-card">
+          <div class="learn-card-head"><span class="dot"></span>卡片 ${i + 1} · ${escapeHtml(c.title)}</div>
           <div class="learn-card-body">${rich(c.content) || '<span class="dim">（卡片内容为空）</span>'}</div>
-          ${qs.length ? `<div class="card-questions">
-            <div class="mini-title">讲解例题与习题</div>
-            <div class="chip-row">${qs.map((qq) => `<button class="chip" data-act="jump-q" data-qid="${qq.id}">第${qq.number}题 · ${qq.typeName}</button>`).join('')}</div>
-          </div>` : ''}
-          ${qs.length ? `<button class="btn soft" data-act="jump-q" data-qid="${qs[0].id}">开始练习 →</button>` : ''}
-        </article>`;
-      }).join('')}
-      ${!cards.length ? '<div class="empty">这一节没有学习卡片，直接进入刷题即可。</div>' : ''}
+        </article>`).join('')}
+      ${!hasCards && !sectionText ? '<div class="empty">这一节没有学习卡片，直接做题即可。</div>' : ''}
+      <div class="flow-cta">
+        ${hasCards
+          ? `<button class="btn primary lg" data-act="cards-done">${read ? '再学一遍后继续 →' : '我已学完这些卡片 → 开始做题'}</button>`
+          : `<button class="btn primary lg" data-act="cards-done">开始做题 →</button>`}
+      </div>
     </div>
   `;
 }
@@ -400,8 +445,10 @@ function renderFeedback(q) {
       </div>`
     : '';
 
+  // 弹解析时：解析卡片本身点一下就前进（原地重做或下一题），不再单独放"下一题"按钮
+  // 用户设计：点解析直接跳下一题，不能让用户先点解析再点按钮（双重操作 = 信息阻碍）
   const actionHtml = f.showExplanation
-    ? `<button class="btn primary" data-act="${f.retryInPlace ? 'retry-same' : 'next-after-explain'}">${f.retryInPlace ? '再做一遍' : '下一题 →'}</button>`
+    ? ''
     : `<button class="btn primary" data-act="next-after-explain">继续 →</button>`;
 
   return `
@@ -411,8 +458,8 @@ function renderFeedback(q) {
         ${f.removedFromWrong ? `<div class="fb-clear">🎉 清掉 1 道！错题库还剩 ${f.wrongCount} 道</div>` : ''}
         ${answerHtml}
         ${pointsHtml}
-        ${explanationHtml}
-        <div class="fb-actions">${actionHtml}</div>
+        ${explanationHtml || (f.showExplanation ? '' : '')}
+        ${actionHtml ? `<div class="fb-actions">${actionHtml}</div>` : ''}
       </div>
     </div>
   `;
@@ -616,14 +663,14 @@ function openCardQuestions(qid) {
 function resetProgress() {
   if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
   state = engine.resetProgress(course);
-  ui.view = 'question';
+  ui.view = 'cards'; // 重置后回到学习流程第一步：先学卡片
   ui.feedback = null;
   const first = course.levels[0];
-  state.current = { mode: 'study', qid: first.questions[0]?.id || null, index: 0 };
-  const sec = first.sections[0];
+  state.current = { mode: 'study', qid: null, index: 0 };
+  const sec = first.sections.find((s) => s.type === 'overview') || first.sections[0];
   ui.sectionId = sec ? sec.id : null;
   render();
-  showToast('进度已重置');
+  showToast('进度已重置，请从卡片重新学起');
 }
 
 root.addEventListener('click', (e) => {
@@ -693,11 +740,26 @@ root.addEventListener('click', (e) => {
 
   if (act === 'switch-mode') {
     const mode = el.dataset.mode;
-    if (mode === 'grand' && !state.levelStates[state.levelId].studiedIds.length) {
-      if (!window.confirm('还没有刷题记录，确定直接进入大检测吗？')) return;
-    }
-    if (mode === 'grand') engine.markGrandStarted(state);
-    else engine.switchMode(state, mode);
+    if (mode === 'grand') {
+      // 大检测不是并列入口，是流程终点：必须「所有章节层级学完 + 全部题刷过 + 错题库清空」
+      const lv = course.levels.find((l) => l.id === state.levelId);
+      const unread = lv.sections.filter((s) => engine.sectionHasCards(course, lv.id, s.id) && !engine.areCardsRead(state, s.id));
+      if (unread.length) {
+        showToast(`还有 ${unread.length} 节的知识卡片没学完，学完所有章节才能大检测`, 'warn');
+        ui.sectionId = unread[0].id; ui.view = 'cards'; render();
+        return;
+      }
+      const chk = engine.checkLevelClear(state, course);
+      if (!chk.studied) {
+        showToast(`还有 ${chk.total - chk.studiedCount} 道题没刷过，先把全部题目刷一遍`, 'warn');
+        return;
+      }
+      if (!chk.wrongCleared) {
+        showToast(`错题库还有 ${chk.wrongCount} 道，请先清空错题库（错题本随时可进）`, 'warn');
+        return;
+      }
+      engine.markGrandStarted(state);
+    } else engine.switchMode(state, mode);
     ui.view = 'question';
     ui.feedback = null;
     const queue = engine.getQueue(state, course);
@@ -715,10 +777,41 @@ root.addEventListener('click', (e) => {
     return;
   }
 
+  if (act === 'show-outline') {
+    ui.view = 'section';
+    ui.feedback = null;
+    render();
+    return;
+  }
+
+  // 学习流程第一步完成：标记卡片已学，进入该节题目（卡片 → 题目，不能跳过卡片直接刷题）
+  if (act === 'cards-done') {
+    if (ui.sectionId) engine.markCardsRead(state, ui.sectionId);
+    engine.switchMode(state, 'study');
+    const lv = course.levels.find((l) => l.id === state.levelId);
+    const sec = lv.sections.find((s) => s.id === ui.sectionId);
+    // 从当前节的第一题开始（不是全书第一题）
+    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId)
+      || lv.questions[0];
+    state.current.qid = firstQ ? firstQ.id : null;
+    ui.view = 'question';
+    ui.feedback = null;
+    render();
+    return;
+  }
+
   if (act === 'start-studying') {
     engine.switchMode(state, 'study');
     const lv = course.levels.find((l) => l.id === state.levelId);
-    state.current.qid = lv.questions[0]?.id || null;
+    const sec = lv.sections.find((s) => s.id === ui.sectionId);
+    // 若当前节卡片没学完，先回卡片页（流程不能跳过）
+    if (sec && engine.sectionHasCards(course, state.levelId, sec.id) && !engine.areCardsRead(state, sec.id)) {
+      ui.view = 'cards';
+      showToast('先学完本节知识卡片，再开始做题', 'warn');
+      return;
+    }
+    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
+    state.current.qid = firstQ ? firstQ.id : null;
     ui.view = 'question';
     ui.feedback = null;
     render();

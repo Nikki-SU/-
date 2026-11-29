@@ -42,7 +42,29 @@ function freshLevelState(unlocked) {
     grandDone: false,
     grandWrongCleared: false,
     cleared: false,
+    // 学习流程：每个 section 的卡片是否已学完（学完才解锁该节题目）
+    cardsRead: {},
   };
+}
+
+/** 标记某节的卡片已学完（学习流程：先看卡片才能做题） */
+export function markCardsRead(state, sectionId) {
+  const ls = state.levelStates[state.levelId];
+  if (sectionId) ls.cardsRead[sectionId] = true;
+  saveState(state);
+}
+
+export function areCardsRead(state, sectionId) {
+  const ls = state.levelStates[state.levelId];
+  return !!ls.cardsRead[sectionId];
+}
+
+/** 某节是否还有卡片（无卡片的节如章末/综合直接可刷） */
+export function sectionHasCards(course, levelId, sectionId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  const sec = lv?.sections.find((s) => s.id === sectionId);
+  if (!sec) return false;
+  return sec.cardIds.length > 0 || lv.cards.some((c) => c.sectionId === sectionId);
 }
 
 export function createInitialState(course) {

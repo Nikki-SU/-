@@ -513,3 +513,25 @@ button { cursor: pointer; }
   .welcome-features { grid-template-columns: 1fr; }
   .clear-stats { flex-direction: column; }
 }
+
+/* ---------------- 学习流程：卡片 → 例题习题 ---------------- */
+.flow-hint { margin-top: 8px; font-size: 13px; line-height: 1.7; }
+.flow-cta { display: flex; justify-content: center; padding: 18px 0 8px; }
+.flow-cta .btn { min-width: 260px; }
+.outline-list { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
+.outline-row {
+  display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
+  padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px;
+  background: linear-gradient(180deg, #fff, #fcfcff); cursor: pointer;
+  transition: border-color .15s, transform .15s, box-shadow .15s;
+}
+.outline-row:hover { border-color: var(--primary); transform: translateY(-1px); box-shadow: 0 6px 18px rgba(99,102,241,.08); }
+.outline-num {
+  flex: 0 0 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--primary-soft); color: var(--primary-deep); font-weight: 800; font-size: 14px;
+}
+.outline-main { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.outline-main b { font-size: 15px; color: var(--ink); }
+.outline-main small { font-size: 12px; color: var(--dim); }
+.outline-state { font-size: 12px; color: var(--dim); white-space: nowrap; }
+@media (max-width: 900px) { .outline-state { display: none; } }

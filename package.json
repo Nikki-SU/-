@@ -3,14 +3,12 @@
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
-    "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web",
-    "web:build": "expo export && node scripts/fix-paths.js",
+    "start": "node scripts/serve.js",
+    "web": "node scripts/serve.js",
+    "web:build": "node scripts/build.js",
     "web:deploy": "gh-pages -d dist",
     "web:publish": "npm run web:build && npm run web:deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node -e \"console.log('静态站点，无类型检查步骤')\""
   },
   "dependencies": {
     "@expo/metro-runtime": "~3.1.3",

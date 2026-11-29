@@ -1,0 +1,775 @@
+/**
+ * 学习系统 · 前端入口
+ * 信息流式刷题体验：单选免确认、多选自动翻页、解析卡片一点即走、错题清空即时反馈。
+ */
+
+import { parseCourse, LEVELS, findQuestion } from './parser.js';
+import * as engine from './engine.js';
+import { DEMO_MARKDOWN } from './demo-content.js';
+
+const root = document.getElementById('app');
+
+let course = null;
+let state = null;
+let pendingSettings = null;
+const ui = {
+  view: 'question', // question | cards | section | levelcleared | granddone
+  sectionId: null,
+  cardId: null,
+  feedback: null,
+  answerDraft: '',
+  selected: [],
+  multiTimer: null,
+  advanceTimer: null,
+  judging: false,
+  settingsOpen: false,
+  importOpen: false,
+  celebrate: false,
+  toast: null,
+};
+
+/* ---------------- 工具 ---------------- */
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeUrl(url) {
+  const u = String(url || '').trim();
+  if (/^\s*javascript:/i.test(u)) return '';
+  if (/^(https?:|data:image\/|\.\/|\/|[^:]+$)/i.test(u)) return u.replace(/"/g, '&quot;');
+  return '';
+}
+
+/** 富文本：图片统一尺寸，文本转义防 XSS */
+function rich(text) {
+  let s = String(text || '');
+  const imgs = [];
+  const stash = (src) => {
+    const safe = safeUrl(src);
+    if (!safe) return '';
+    return `\u0000IMG${imgs.push(safe) - 1}\u0000`;
+  };
+  s = s.replace(/<img\s+[^>]*?src\s*=\s*["']([^"']+)["'][^>]*>/gi, (m, src) => stash(src));
+  s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, alt, src) => stash(src));
+  s = escapeHtml(s);
+  s = s.replace(/\u0000IMG(\d+)\u0000/g, (m, i) => {
+    const src = imgs[+i];
+    return src ? `<img class="rich-img" src="${src}" loading="lazy" />` : '';
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\n/g, '<br>');
+  return s;
+}
+
+function clearTimers() {
+  if (ui.multiTimer) clearTimeout(ui.multiTimer);
+  if (ui.advanceTimer) clearTimeout(ui.advanceTimer);
+  ui.multiTimer = null;
+  ui.advanceTimer = null;
+}
+
+function showToast(msg, type = 'ok') {
+  ui.toast = { msg, type };
+  render();
+  setTimeout(() => {
+    if (ui.toast && ui.toast.msg === msg) {
+      ui.toast = null;
+      render();
+    }
+  }, 2200);
+}
+
+function confetti() {
+  const colors = ['#6366f1', '#22c55e', '#f59e0b', '#ec4899', '#38bdf8', '#a855f7'];
+  let html = '<div class="confetti" aria-hidden="true">';
+  for (let i = 0; i < 46; i++) {
+    html += `<i style="left:${(Math.random() * 100).toFixed(1)}%;animation-delay:${(Math.random() * 0.7).toFixed(2)}s;background:${colors[i % colors.length]}"></i>`;
+  }
+  return html + '</div>';
+}
+
+/* ---------------- 课程加载 ---------------- */
+
+function loadMarkdown(md) {
+  course = parseCourse(md);
+  state = engine.loadState(course);
+  if (pendingSettings) {
+    state.settings = { ...state.settings, ...pendingSettings };
+    pendingSettings = null;
+    engine.saveState(state);
+  }
+  try { localStorage.setItem('xuexi-system-course-md', md); } catch { /* 忽略配额错误 */ }
+  ui.view = 'question';
+  ui.sectionId = null;
+  ui.cardId = null;
+  ui.feedback = null;
+  ui.answerDraft = '';
+  ui.selected = [];
+  clearTimers();
+  const first = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
+  state.current = { mode: 'study', qid: null, index: 0 };
+  if (first.questions.length) state.current.qid = first.questions[0].id;
+  const firstSection = first.sections.find((s) => s.type === 'overview' || s.type === 'logic') || first.sections[0];
+  ui.sectionId = firstSection ? firstSection.id : null;
+  engine.saveState(state);
+  render();
+}
+
+/* ---------------- 渲染 ---------------- */
+
+function render() {
+  if (!course) {
+    root.innerHTML = renderWelcome();
+    return;
+  }
+  const lv = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
+  const q = state.current.qid ? findQuestion(course, state.current.qid) : null;
+  root.innerHTML = `
+    ${renderHeader(lv)}
+    <div class="layout">
+      ${renderSidebar(lv)}
+      <main class="main" id="main">
+        ${renderMain(lv, q)}
+      </main>
+    </div>
+    ${ui.feedback ? renderFeedback(q) : ''}
+    ${ui.settingsOpen ? renderSettings() : ''}
+    ${ui.importOpen ? renderImport() : ''}
+    ${ui.celebrate ? renderCelebration() : ''}
+    ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
+  `;
+  const ta = document.getElementById('answer-input');
+  if (ta && ui.answerDraft) {
+    ta.value = ui.answerDraft;
+    ta.selectionStart = ta.selectionEnd = ta.value.length;
+  }
+}
+
+function renderWelcome() {
+  return `
+    <div class="welcome">
+      <div class="welcome-glow"></div>
+      <div class="welcome-card">
+        <div class="logo-mark">学</div>
+        <h1>从零到精通 · 学习系统</h1>
+        <p class="welcome-sub">按「初级 → 中级 → 高级」自动带你走完全程。四种题型自适应，错题不过夜，AI 按采分点判分。</p>
+        <div class="welcome-features">
+          <div><b>三级闯关</b><span>刷一遍 + 清错题 + 大检测，全部完成才放行</span></div>
+          <div><b>四种题型</b><span>选择 / 填空 / 问答 / 名词解释，按级别声明适配</span></div>
+          <div><b>信息流刷题</b><span>单选点按即选，多选自动翻页，解析一点即走</span></div>
+        </div>
+        <div class="welcome-actions">
+          <button class="btn primary lg" data-act="use-demo">使用内置示例课程</button>
+          <button class="btn ghost lg" data-act="open-import">导入 Markdown 课程</button>
+        </div>
+        <button class="link-btn" data-act="open-settings">⚙ 配置 AI 判题 Key（填空 / 问答 / 名词解释需要）</button>
+      </div>
+      ${ui.settingsOpen ? renderSettings() : ''}
+      ${ui.importOpen ? renderImport() : ''}
+      ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderHeader(lv) {
+  return `
+    <header class="topbar">
+      <div class="brand"><span class="logo-dot">学</span><span>学习系统</span></div>
+      <nav class="level-tabs">
+        ${LEVELS.map((l, i) => {
+          const ls = state.levelStates[l.id];
+          const locked = !engine.canAccessLevel(state, course, l.id);
+          return `<button class="level-tab ${l.id === lv.id ? 'active' : ''} ${locked ? 'locked' : ''} ${ls.cleared ? 'done' : ''}"
+            data-act="switch-level" data-level="${l.id}" ${locked ? 'title="完成上一级后解锁"' : ''}>
+            <span class="tab-num">${i + 1}</span>${l.name}${ls.cleared ? ' ✓' : ''}${locked ? ' 🔒' : ''}
+          </button>`;
+        }).join('')}
+      </nav>
+      <div class="top-actions">
+        <button class="icon-btn" data-act="open-import" title="导入课程">导入</button>
+        <button class="icon-btn" data-act="open-settings" title="设置">设置</button>
+      </div>
+    </header>
+  `;
+}
+
+function renderSidebar(lv) {
+  const ls = state.levelStates[lv.id];
+  const total = lv.questions.length;
+  const studied = ls.studiedIds.length;
+  const modes = [
+    { id: 'study', name: '学习刷题', icon: '✎', desc: '按章节顺序刷一遍' },
+    { id: 'wrong', name: '错题本', icon: '✕', desc: `清空 ${ls.wrongIds.length} 道错题`, badge: ls.wrongIds.length },
+    { id: 'grand', name: '大检测', icon: '✓', desc: ls.grandDone ? '已完成' : '全部题重过一遍' },
+  ];
+  return `
+    <aside class="sidebar">
+      <section class="panel">
+        <div class="panel-title">闯关进度 · ${lv.name}</div>
+        <div class="progress-ring">
+          <div class="ring" style="--p:${total ? Math.round((studied / total) * 100) : 0}%"><span>${total ? Math.round((studied / total) * 100) : 0}%</span></div>
+          <div class="ring-info">
+            <div>已刷 <b>${studied}</b> / ${total}</div>
+            <div class="dim">错题 ${ls.wrongIds.length} · 大检测 ${ls.grandDone ? '完成' : '未开始'}</div>
+          </div>
+        </div>
+        <div class="check-list">
+          <div class="${studied === total && total > 0 ? 'ok' : ''}">① 刷完全部题目</div>
+          <div class="${ls.wrongIds.length === 0 ? 'ok' : ''}">② 清空错题库</div>
+          <div class="${ls.grandDone && ls.grandWrongCleared ? 'ok' : ''}">③ 大检测 + 清错题</div>
+        </div>
+        ${ls.cleared ? '<div class="clear-badge">✓ 本级已通关，下一级已解锁</div>' : ''}
+      </section>
+      <section class="panel">
+        <div class="panel-title">学习模式</div>
+        <div class="mode-list">
+          ${modes.map((m) => `
+            <button class="mode-btn ${state.current.mode === m.id ? 'active' : ''}" data-act="switch-mode" data-mode="${m.id}">
+              <span class="mode-icon">${m.icon}</span>
+              <span class="mode-text"><b>${m.name}</b><small>${m.desc}</small></span>
+              ${m.badge ? `<span class="mode-badge">${m.badge}</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </section>
+      <section class="panel sections-panel">
+        <div class="panel-title">章节导航</div>
+        <div class="section-list">
+          ${lv.sections.length ? lv.sections.map((s) => `
+            <button class="section-item ${ui.sectionId === s.id ? 'active' : ''}" data-act="open-section" data-section="${s.id}">
+              <span>${escapeHtml(s.title)}</span>
+              <small>${s.questionIds.length} 题</small>
+            </button>
+          `).join('') : '<div class="dim">（本章节暂无内容）</div>'}
+        </div>
+      </section>
+      <div class="side-foot">
+        <button class="link-btn" data-act="reset-progress">重置本课程进度</button>
+      </div>
+    </aside>
+  `;
+}
+
+function renderMain(lv, q) {
+  if (ui.view === 'levelcleared') return renderLevelCleared(lv);
+  if (ui.view === 'granddone') return renderGrandDone(lv);
+  if (ui.view === 'cards' || ui.view === 'section') return renderCardsView(lv);
+  return renderQuestionView(lv, q);
+}
+
+function renderCardsView(lv) {
+  const section = lv.sections.find((s) => s.id === ui.sectionId);
+  let cards = [];
+  if (section) {
+    cards = section.cardIds.map((id) => lv.cards.find((c) => c.id === id)).filter(Boolean);
+    if (!cards.length) cards = lv.cards.filter((c) => c.sectionId === section.id);
+  }
+  if (!cards.length) cards = lv.cards;
+  const title = section ? section.title : '学习卡片';
+  const sectionText = section ? section.lines.join('\n').trim() : '';
+  return `
+    <div class="study-view">
+      <div class="view-head">
+        <div>
+          <div class="eyebrow">${lv.name} · ${section ? '章节' : '卡片'}</div>
+          <h2>${escapeHtml(title)}</h2>
+        </div>
+        <button class="btn ghost" data-act="start-studying">进入刷题 →</button>
+      </div>
+      ${sectionText ? `<div class="prose-card">${rich(sectionText)}</div>` : ''}
+      ${cards.map((c) => {
+        const qs = c.questionIds.map((id) => findQuestion(course, id)).filter(Boolean);
+        return `<article class="learn-card">
+          <div class="learn-card-head"><span class="dot"></span>${escapeHtml(c.title)}</div>
+          <div class="learn-card-body">${rich(c.content) || '<span class="dim">（卡片内容为空）</span>'}</div>
+          ${qs.length ? `<div class="card-questions">
+            <div class="mini-title">讲解例题与习题</div>
+            <div class="chip-row">${qs.map((qq) => `<button class="chip" data-act="jump-q" data-qid="${qq.id}">第${qq.number}题 · ${qq.typeName}</button>`).join('')}</div>
+          </div>` : ''}
+          ${qs.length ? `<button class="btn soft" data-act="jump-q" data-qid="${qs[0].id}">开始练习 →</button>` : ''}
+        </article>`;
+      }).join('')}
+      ${!cards.length ? '<div class="empty">这一节没有学习卡片，直接进入刷题即可。</div>' : ''}
+    </div>
+  `;
+}
+
+function renderQuestionView(lv, q) {
+  if (!q) {
+    return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级暂时没有题目</h2><p>请检查内容格式，或导入其它课程。</p></div>`;
+  }
+  const queue = engine.getQueue(state, course);
+  const idx = Math.max(0, queue.indexOf(q.id));
+  const section = lv.sections.find((s) => s.id === q.sectionId);
+  const attempt = state.attempts[q.id];
+  const modeName = { study: '学习', wrong: '错题本', grand: '大检测' }[state.current.mode];
+  return `
+    <div class="study-view question-view">
+      <div class="q-top">
+        <div class="q-tags">
+          <span class="tag type">${q.typeName}</span>
+          <span class="tag">${modeName}</span>
+          <span class="tag muted">第 ${q.number} 题</span>
+          ${section ? `<span class="tag muted">${escapeHtml(section.title)}</span>` : ''}
+        </div>
+        <div class="q-counter">${idx + 1} / ${queue.length}</div>
+      </div>
+      <div class="q-progress"><i style="width:${queue.length ? ((idx + 1) / queue.length) * 100 : 0}%"></i></div>
+      <div class="q-scroll">
+        <div class="q-content">${rich(q.content)}</div>
+        ${renderAnswerArea(q, attempt)}
+      </div>
+      <div class="q-bottom">
+        <button class="btn ghost sm" data-act="prev-q">← 上一题</button>
+        <span class="dim">${attempt ? `已练 ${attempt.count} 次` : '第一次作答'}</span>
+        <button class="btn ghost sm" data-act="next-q">下一题 →</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderAnswerArea(q, attempt) {
+  if (q.type === 'choice') {
+    const multi = q.subtype === 'multi';
+    const answered = ui.feedback !== null;
+    return `
+      <div class="options ${multi ? 'multi' : ''}">
+        ${q.options.map((o) => {
+          const sel = ui.selected.includes(o.label);
+          const isAnswer = q.answer.includes(o.label);
+          let cls = 'option';
+          if (answered) {
+            if (isAnswer) cls += ' right';
+            else if (sel) cls += ' wrong';
+          } else if (sel) cls += ' selected';
+          return `<button class="${cls}" data-act="pick" data-label="${o.label}" ${answered ? 'disabled' : ''}>
+            <span class="opt-label">${o.label}</span><span class="opt-text">${rich(o.text)}</span>
+            ${answered && isAnswer ? '<span class="opt-mark">✓</span>' : ''}
+          </button>`;
+        }).join('')}
+      </div>
+      ${multi ? `<div class="multi-hint">${answered ? '已提交' : '点选/取消，4 秒后自动进入下一题'}${!answered ? ' <button class="link-btn" data-act="submit-answer">立即确认</button>' : ''}</div>` : ''}
+    `;
+  }
+  const labels = {
+    fill: '填入你的答案',
+    short: '按采分点作答',
+    essay: '展开论述（采分点 + 充分展开）',
+    term: '写出这个名词的解释',
+  };
+  return `
+    <div class="text-answer">
+      <label class="answer-label">${labels[q.type] || '作答'}</label>
+      <textarea id="answer-input" rows="${q.type === 'essay' ? 8 : 4}" placeholder="${labels[q.type] || '在此作答…'}" ${ui.judging ? 'disabled' : ''}>${escapeHtml(ui.answerDraft)}</textarea>
+      <button class="btn primary" data-act="submit-answer" ${ui.judging ? 'disabled' : ''}>
+        ${ui.judging ? '<span class="spinner"></span> AI 判分中…' : '提交判分'}
+      </button>
+      <div class="dim tiny">${state.settings.apiKey ? 'AI 按评分标准 / 采分点判分，判满分才算正确' : '未配置 AI Key，无法判分 · 请在「设置」中填写'}</div>
+    </div>
+  `;
+}
+
+function renderFeedback(q) {
+  const f = ui.feedback;
+  const correct = f.correct;
+  const head = correct
+    ? `<div class="fb-icon ok">✓</div><div><h3>答对了${!q || q.type === 'choice' ? '' : ` · ${f.score} 分`}</h3><p>${escapeHtml(f.feedback || '保持节奏')}</p></div>`
+    : `<div class="fb-icon no">✕</div><div><h3>答错了</h3><p>${escapeHtml(f.feedback || '再看一眼解析')}</p></div>`;
+
+  let pointsHtml = '';
+  if (f.points && f.points.length) {
+    pointsHtml = `<div class="fb-points"><div class="mini-title">采分点</div>${f.points.map((p) => `
+      <div class="point ${p.hit ? 'hit' : 'miss'}"><span>${p.hit ? '✓' : '✕'}</span>${escapeHtml(p.name)}</div>
+    `).join('')}</div>`;
+  }
+  const answerHtml = q && q.type === 'choice'
+    ? `<div class="fb-answer">正确答案：<b>${q.answer.split('').join(' ')}</b></div>`
+    : (q && q.criteria ? `<div class="fb-answer">评分依据：<span>${rich(q.criteria)}</span></div>` : '');
+
+  const explanationHtml = f.showExplanation && q
+    ? `<div class="fb-explain" data-act="${f.retryInPlace ? 'retry-same' : 'next-after-explain'}">
+        <div class="mini-title">解析 ${f.retryInPlace ? '· 点此原地重做' : '· 点此下一题'}</div>
+        <div>${rich(q.explanation || '暂无解析')}</div>
+        ${q.source ? `<div class="source">${escapeHtml(q.source)}</div>` : ''}
+      </div>`
+    : '';
+
+  const actionHtml = f.showExplanation
+    ? `<button class="btn primary" data-act="${f.retryInPlace ? 'retry-same' : 'next-after-explain'}">${f.retryInPlace ? '再做一遍' : '下一题 →'}</button>`
+    : `<button class="btn primary" data-act="next-after-explain">继续 →</button>`;
+
+  return `
+    <div class="overlay" data-act="overlay-noop">
+      <div class="feedback-card ${correct ? 'good' : 'bad'}" data-act="overlay-noop">
+        <div class="fb-head">${head}</div>
+        ${f.removedFromWrong ? `<div class="fb-clear">🎉 清掉 1 道！错题库还剩 ${f.wrongCount} 道</div>` : ''}
+        ${answerHtml}
+        ${pointsHtml}
+        ${explanationHtml}
+        <div class="fb-actions">${actionHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLevelCleared(lv) {
+  const idx = course.levels.findIndex((l) => l.id === lv.id);
+  const next = course.levels[idx + 1];
+  return `
+    <div class="center-view">
+      ${confetti()}
+      <div class="big-card">
+        <div class="big-icon">🏆</div>
+        <h2>${lv.name}通关！</h2>
+        <p>刷完全部题目、清空错题库、大检测全部通过。${next ? `「${next.name}」已解锁。` : '全部级别已完成，你已掌握这门学科！'}</p>
+        <div class="clear-stats">
+          <div><b>${lv.questions.length}</b><span>题目刷完</span></div>
+          <div><b>0</b><span>错题残留</span></div>
+          <div><b>100%</b><span>大检测</span></div>
+        </div>
+        ${next ? `<button class="btn primary lg" data-act="switch-level" data-level="${next.id}">进入${next.name} →</button>` : '<button class="btn primary lg" data-act="go-welcome">重新开始</button>'}
+      </div>
+    </div>
+  `;
+}
+
+function renderGrandDone(lv) {
+  const check = engine.checkLevelClear(state, course, lv.id);
+  const allDone = check.studied;
+  const cleared = check.cleared;
+  return `
+    <div class="center-view">
+      <div class="big-card">
+        <div class="big-icon">${cleared ? '🏆' : '📋'}</div>
+        <h2>大检测结束</h2>
+        <p>${allDone ? '全部题目已重新过了一遍。' : '还有题目没过完，继续刷题即可。'}</p>
+        <div class="check-list big">
+          <div class="${check.studied ? 'ok' : ''}">① 全部题目刷过一遍（${check.studiedCount}/${check.total}）</div>
+          <div class="${check.wrongCleared ? 'ok' : ''}">② 错题库已清空（剩 ${check.wrongCount}）</div>
+          <div class="${check.grand ? 'ok' : ''}">③ 大检测完成并清完错题</div>
+        </div>
+        ${cleared ? `<button class="btn primary lg" data-act="show-level-cleared">查看通关成果 →</button>`
+          : `<button class="btn primary lg" data-act="switch-mode" data-mode="wrong">去清错题库 →</button>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderSettings() {
+  const s = (state && state.settings) || pendingSettings || engine.DEFAULT_SETTINGS;
+  return `
+    <div class="modal-mask" data-act="close-modals">
+      <div class="modal" data-act="overlay-noop">
+        <div class="modal-head"><h3>AI 判题设置</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
+        <p class="dim">填空、问答、名词解释交给 AI 按采分点判分，判满分才算正确。Key 只保存在本机浏览器。</p>
+        <label>API Key<input id="set-key" type="password" value="${escapeHtml(s.apiKey)}" placeholder="sk-..."></label>
+        <label>API 地址<input id="set-base" value="${escapeHtml(s.apiBase)}" placeholder="https://api.openai.com/v1"></label>
+        <label>模型<input id="set-model" value="${escapeHtml(s.model)}" placeholder="gpt-4o-mini"></label>
+        <button class="btn primary" data-act="save-settings">保存设置</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderImport() {
+  return `
+    <div class="modal-mask" data-act="close-modals">
+      <div class="modal" data-act="overlay-noop">
+        <div class="modal-head"><h3>导入 Markdown 课程</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
+        <p class="dim">导入按「Prompt文档.md」格式生成的内容：# 级别 / ## 章节与题目 / ### 学习卡片 / --- 分隔题目。导入会重置当前进度。</p>
+        <label class="file-label">选择 .md 文件<input type="file" id="md-file" accept=".md,.txt,.markdown"></label>
+        <div class="modal-actions">
+          <button class="btn ghost" data-act="copy-prompt">复制内容生成 Prompt</button>
+          <button class="btn primary" data-act="do-import">导入</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCelebration() {
+  return `${confetti()}<div class="toast celebrate">错题库已清空！漂亮 🎉</div>`;
+}
+
+/* ---------------- 交互 ---------------- */
+
+function currentQ() {
+  return state.current.qid ? findQuestion(course, state.current.qid) : null;
+}
+
+function goToQuestion(id) {
+  clearTimers();
+  ui.feedback = null;
+  ui.answerDraft = '';
+  ui.selected = [];
+  ui.judging = false;
+  ui.view = 'question';
+  state.current.qid = id || null;
+  engine.saveState(state);
+  render();
+}
+
+function goNext() {
+  const q = currentQ();
+  if (!q) return;
+  const mode = state.current.mode;
+  let next = null;
+  if (mode === 'study') {
+    next = engine.nextStudyId(state, course);
+    if (!next) {
+      const check = engine.checkLevelClear(state, course);
+      ui.view = check.cleared ? 'levelcleared' : 'section';
+      ui.feedback = null;
+      render();
+      return;
+    }
+  } else {
+    const queue = engine.getQueue(state, course);
+    const idx = queue.indexOf(q.id);
+    next = queue[idx + 1] || null;
+    if (!next) {
+      if (mode === 'grand') {
+        engine.finishGrandCheck(state, course);
+        ui.view = 'granddone';
+      } else {
+        ui.view = 'section';
+      }
+      ui.feedback = null;
+      render();
+      return;
+    }
+  }
+  goToQuestion(next);
+}
+
+function goPrev() {
+  const q = currentQ();
+  if (!q) return;
+  const queue = engine.getQueue(state, course);
+  const idx = queue.indexOf(q.id);
+  if (idx > 0) goToQuestion(queue[idx - 1]);
+}
+
+async function submitAnswer(manual = false) {
+  const q = currentQ();
+  if (!q || ui.judging || ui.feedback) return;
+  clearTimers();
+
+  let answer;
+  if (q.type === 'choice') {
+    answer = ui.selected.join('');
+    if (!answer) {
+      showToast('先选一个答案', 'warn');
+      return;
+    }
+  } else {
+    answer = ui.answerDraft.trim();
+    if (!answer) {
+      showToast('先写下你的答案', 'warn');
+      return;
+    }
+  }
+
+  ui.judging = true;
+  render();
+  const evaluation = await engine.evaluateAnswer(q, answer, state.settings);
+  ui.judging = false;
+
+  const wasCleared = state.levelStates[q.levelId].cleared;
+  const result = engine.commitAnswer(state, course, q.id, answer, evaluation);
+  ui.feedback = result;
+  ui.selected = [];
+  ui.answerDraft = '';
+  render();
+
+  engine.checkLevelClear(state, course);
+  if (result.removedFromWrong && result.wrongCount === 0) {
+    engine.finishGrandCheck(state, course);
+    ui.celebrate = true;
+    render();
+    setTimeout(() => { ui.celebrate = false; render(); }, 2400);
+  }
+
+  // 答对且不弹解析：信息流自动前进（多选/单选都适用）
+  if (result.correct && !result.showExplanation) {
+    ui.advanceTimer = setTimeout(() => {
+      if (ui.feedback) goNext();
+    }, 1100);
+  }
+
+  const nowCleared = state.levelStates[q.levelId].cleared;
+  if (!wasCleared && nowCleared && !manual) {
+    // 过关在下一题/继续时展示，避免打断当前反馈
+  }
+}
+
+function openCardQuestions(qid) {
+  goToQuestion(qid);
+}
+
+function resetProgress() {
+  if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
+  state = engine.resetProgress(course);
+  ui.view = 'question';
+  ui.feedback = null;
+  const first = course.levels[0];
+  state.current = { mode: 'study', qid: first.questions[0]?.id || null, index: 0 };
+  const sec = first.sections[0];
+  ui.sectionId = sec ? sec.id : null;
+  render();
+  showToast('进度已重置');
+}
+
+root.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+
+  if (act === 'overlay-noop') return;
+  if (act === 'use-demo') { loadMarkdown(DEMO_MARKDOWN); return; }
+  if (act === 'open-settings') { ui.settingsOpen = true; render(); return; }
+  if (act === 'open-import') { ui.importOpen = true; render(); return; }
+  if (act === 'close-modals') { ui.settingsOpen = false; ui.importOpen = false; render(); return; }
+  if (act === 'go-welcome') { course = null; state = null; render(); return; }
+
+  if (act === 'save-settings') {
+    const values = {
+      apiKey: document.getElementById('set-key').value.trim(),
+      apiBase: document.getElementById('set-base').value.trim() || 'https://api.openai.com/v1',
+      model: document.getElementById('set-model').value.trim() || 'gpt-4o-mini',
+    };
+    if (state) engine.saveSettings(state, values);
+    else pendingSettings = values;
+    ui.settingsOpen = false;
+    render();
+    showToast('设置已保存');
+    return;
+  }
+
+  if (act === 'copy-prompt') {
+    fetch('./prompt.txt')
+      .then((r) => r.text())
+      .then((t) => {
+        if (navigator.clipboard) navigator.clipboard.writeText(t);
+        showToast('内容生成 Prompt 已复制');
+      })
+      .catch(() => showToast('复制失败，请手动打开 prompt.txt', 'warn'));
+    return;
+  }
+
+  if (act === 'do-import') {
+    const file = document.getElementById('md-file')?.files?.[0];
+    if (!file) { showToast('请先选择文件', 'warn'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      ui.importOpen = false;
+      loadMarkdown(String(reader.result));
+      showToast('课程已导入，进度已重置');
+    };
+    reader.readAsText(file);
+    return;
+  }
+
+  if (!course) return;
+
+  if (act === 'switch-level') {
+    const ok = engine.switchLevel(state, course, el.dataset.level);
+    if (!ok) { showToast('先完成上一级才能解锁', 'warn'); return; }
+    ui.view = 'question';
+    ui.feedback = null;
+    const lv = course.levels.find((l) => l.id === state.levelId);
+    const sec = lv.sections.find((s) => s.type === 'overview' || s.type === 'logic') || lv.sections[0];
+    ui.sectionId = sec ? sec.id : null;
+    state.current.qid = lv.questions[0]?.id || null;
+    render();
+    return;
+  }
+
+  if (act === 'switch-mode') {
+    const mode = el.dataset.mode;
+    if (mode === 'grand' && !state.levelStates[state.levelId].studiedIds.length) {
+      if (!window.confirm('还没有刷题记录，确定直接进入大检测吗？')) return;
+    }
+    if (mode === 'grand') engine.markGrandStarted(state);
+    else engine.switchMode(state, mode);
+    ui.view = 'question';
+    ui.feedback = null;
+    const queue = engine.getQueue(state, course);
+    state.current.qid = queue[0] || null;
+    render();
+    if (mode === 'grand' && !queue.length) showToast('暂无题目', 'warn');
+    return;
+  }
+
+  if (act === 'open-section') {
+    ui.sectionId = el.dataset.section;
+    ui.view = 'cards';
+    ui.feedback = null;
+    render();
+    return;
+  }
+
+  if (act === 'start-studying') {
+    engine.switchMode(state, 'study');
+    const lv = course.levels.find((l) => l.id === state.levelId);
+    state.current.qid = lv.questions[0]?.id || null;
+    ui.view = 'question';
+    ui.feedback = null;
+    render();
+    return;
+  }
+
+  if (act === 'jump-q') { openCardQuestions(el.dataset.qid); return; }
+  if (act === 'prev-q') { goPrev(); return; }
+  if (act === 'next-q') { goNext(); return; }
+  if (act === 'next-after-explain') { goNext(); return; }
+  if (act === 'retry-same') {
+    ui.feedback = null;
+    ui.answerDraft = '';
+    ui.selected = [];
+    render();
+    return;
+  }
+  if (act === 'show-level-cleared') { ui.view = 'levelcleared'; render(); return; }
+  if (act === 'reset-progress') { resetProgress(); return; }
+
+  if (act === 'pick') {
+    if (ui.feedback) return;
+    const q = currentQ();
+    if (!q) return;
+    const label = el.dataset.label;
+    if (q.subtype === 'multi') {
+      if (ui.selected.includes(label)) ui.selected = ui.selected.filter((x) => x !== label);
+      else ui.selected.push(label);
+      render();
+      clearTimers();
+      ui.multiTimer = setTimeout(() => submitAnswer(), 4000);
+    } else {
+      ui.selected = [label];
+      render();
+      submitAnswer();
+    }
+    return;
+  }
+
+  if (act === 'submit-answer') { submitAnswer(true); return; }
+});
+
+root.addEventListener('input', (e) => {
+  if (e.target.id === 'answer-input') ui.answerDraft = e.target.value;
+});
+
+/* ---------------- 启动 ---------------- */
+
+const savedMd = localStorage.getItem('xuexi-system-course-md');
+if (savedMd) {
+  try { loadMarkdown(savedMd); } catch { render(); }
+} else {
+  render();
+}

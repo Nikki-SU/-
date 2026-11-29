@@ -379,22 +379,54 @@ function renderQuestionView(lv, q) {
   `;
 }
 
+/** 按题 ID 稳定打乱选项：同一题顺序固定，但与原始 ABCD 不同，防止记位置 */
+function shuffledOptions(q) {
+  const key = q.id || String(q.number);
+  let seed = 0;
+  for (let i = 0; i < key.length; i++) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+  const arr = [...q.options];
+  // 简单确定性洗牌
+  for (let i = arr.length - 1; i > 0; i--) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    const j = seed % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  // 重新贴显示字母（A、B、C…）——与原始 label 无关
+  return arr.map((o, i) => ({ ...o, displayLabel: String.fromCharCode(65 + i) }));
+}
+
+/** 正确项的「内容」集合（按原文 label 找出正确选项的文字） */
+function rightOptionTexts(q) {
+  const set = new Set(q.answer.split('').filter((c) => /[A-F]/.test(c)));
+  return new Set(
+    q.options.filter((o) => set.has(o.label))
+      .map((o) => String(o.text || '').replace(/\s+/g, ''))
+  );
+}
+
 function renderAnswerArea(q, attempt) {
   if (q.type === 'choice') {
     const multi = q.subtype === 'multi';
     const answered = ui.feedback !== null;
+    const opts = shuffledOptions(q);
+    const rightTexts = rightOptionTexts(q);
+    // 用户选的是显示字母 → 转成该显示位置的内容
+    const selTexts = new Set(
+      ui.selected.map((L) => opts.find((o) => o.displayLabel === L)?.text || '')
+        .map((t) => String(t).replace(/\s+/g, ''))
+    );
     return `
       <div class="options ${multi ? 'multi' : ''}">
-        ${q.options.map((o) => {
-          const sel = ui.selected.includes(o.label);
-          const isAnswer = q.answer.includes(o.label);
+        ${opts.map((o) => {
+          const sel = selTexts.has(String(o.text || '').replace(/\s+/g, ''));
+          const isAnswer = rightTexts.has(String(o.text || '').replace(/\s+/g, ''));
           let cls = 'option';
           if (answered) {
             if (isAnswer) cls += ' right';
             else if (sel) cls += ' wrong';
           } else if (sel) cls += ' selected';
-          return `<button class="${cls}" data-act="pick" data-label="${o.label}" ${answered ? 'disabled' : ''}>
-            <span class="opt-label">${o.label}</span><span class="opt-text">${rich(o.text)}</span>
+          return `<button class="${cls}" data-act="pick" data-label="${o.displayLabel}" ${answered ? 'disabled' : ''}>
+            <span class="opt-label">${o.displayLabel}</span><span class="opt-text">${rich(o.text)}</span>
             ${answered && isAnswer ? '<span class="opt-mark">✓</span>' : ''}
           </button>`;
         }).join('')}
@@ -433,8 +465,9 @@ function renderFeedback(q) {
       <div class="point ${p.hit ? 'hit' : 'miss'}"><span>${p.hit ? '✓' : '✕'}</span>${escapeHtml(p.name)}</div>
     `).join('')}</div>`;
   }
+  // 显示正确答案的内容，不是字母位置——字母可打乱，内容才是知识
   const answerHtml = q && q.type === 'choice'
-    ? `<div class="fb-answer">正确答案：<b>${q.answer.split('').join(' ')}</b></div>`
+    ? `<div class="fb-answer">正确答案：<b>${q.answer.split('').filter((L) => /[A-F]/.test(L)).map((L) => escapeHtml(q.options.find((o) => o.label === L)?.text || L)).join(' / ')}</b></div>`
     : (q && q.criteria ? `<div class="fb-answer">评分依据：<span>${rich(q.criteria)}</span></div>` : '');
 
   const explanationHtml = f.showExplanation && q
@@ -610,11 +643,16 @@ async function submitAnswer(manual = false) {
 
   let answer;
   if (q.type === 'choice') {
-    answer = ui.selected.join('');
-    if (!answer) {
+    // 传选项的「内容」而不是字母——字母只是位置，可以打乱；判分只认内容
+    if (!ui.selected.length) {
       showToast('先选一个答案', 'warn');
       return;
     }
+    const opts = shuffledOptions(q);
+    const texts = ui.selected
+      .map((L) => opts.find((o) => o.displayLabel === L)?.text || '')
+      .filter(Boolean);
+    answer = 'text:' + texts.join('||');
   } else {
     answer = ui.answerDraft.trim();
     if (!answer) {

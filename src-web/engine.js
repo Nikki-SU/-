@@ -196,11 +196,51 @@ function extractJSON(text) {
   }
 }
 
+/**
+ * 选择题判分：判「内容」，不判「字母/位置」。
+ * 用户选的是选项文字，正确答案也是选项文字——字母只是容器位置，
+ * 软件可以任意打乱选项顺序，判分结果不受影响。
+ * 记住的应该是知识内容，不是"答案在 B"这种位置。
+ */
+function normalizeAnswerText(s) {
+  return String(s || '')
+    .replace(/^[\sA-Fa-f][.．、)）]\s*/, '') // 去掉可能带的 "A." 前缀
+    .replace(/\s+/g, '')
+    .replace(/[。，,、；;。]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 export async function evaluateAnswer(question, answer, settings) {
-  // 选择题：客观判定
+  // 选择题：按选项内容判定（不是字母）
   if (question.type === 'choice') {
-    const norm = (s) => String(s || '').split('').filter((c) => /[A-F]/.test(c)).sort().join('');
-    const correct = norm(answer) === norm(question.answer) && norm(answer).length > 0;
+    let userTexts = [];
+    let rightTexts = [];
+
+    if (typeof answer === 'string' && answer.startsWith('text:')) {
+      // 新格式：提交的是选项文字，形如 "text:文字1||文字2"
+      userTexts = answer.slice(5).split('||').map(normalizeAnswerText).filter(Boolean);
+      // 从 question.answer 的字母解析出正确选项文字
+      const letters = String(question.answer || '').split('').filter((c) => /[A-F]/.test(c));
+      rightTexts = letters
+        .map((L) => question.options.find((o) => o.label === L)?.text || '')
+        .map(normalizeAnswerText).filter(Boolean);
+    } else {
+      // 兼容旧格式：传的仍是字母，就地转成文字再比（仍按内容）
+      const letters = String(answer || '').split('').filter((c) => /[A-F]/.test(c));
+      userTexts = letters
+        .map((L) => question.options.find((o) => o.label === L)?.text || '')
+        .map(normalizeAnswerText).filter(Boolean);
+      const rightLetters = String(question.answer || '').split('').filter((c) => /[A-F]/.test(c));
+      rightTexts = rightLetters
+        .map((L) => question.options.find((o) => o.label === L)?.text || '')
+        .map(normalizeAnswerText).filter(Boolean);
+    }
+
+    const sorted = (a) => [...a].sort();
+    const u = sorted(userTexts);
+    const r = sorted(rightTexts);
+    const correct = u.length > 0 && u.length === r.length && u.every((v, i) => v === r[i]);
     return {
       correct,
       score: correct ? 100 : 0,

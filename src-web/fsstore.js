@@ -249,6 +249,19 @@ export async function pickDirectory() {
   mode = 'fs';
   warning = null;
   await idbSet(HANDLE_KEY, handle);
+
+  // 降级模式下已有的课程搬到新目录，避免旧数据在切换存储后消失
+  for (const key of lsCourses()) {
+    const md = lsGet(LS_MD_PREFIX + key);
+    const stateText = lsGet(LS_STATE_PREFIX + key);
+    if (md) await writeTextFile(mdName(key), md);
+    if (stateText) await writeTextFile(progressName(key), stateText);
+    lsDel(LS_MD_PREFIX + key);
+    lsDel(LS_STATE_PREFIX + key);
+  }
+  lsSet(LS_COURSES, '[]');
+  const last = lsGet(LS_LAST_COURSE);
+  if (last) { await idbSet(LAST_COURSE_KEY, last); lsDel(LS_LAST_COURSE); }
   return handle;
 }
 

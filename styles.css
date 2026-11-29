@@ -535,3 +535,58 @@ button { cursor: pointer; }
 .outline-main small { font-size: 12px; color: var(--dim); }
 .outline-state { font-size: 12px; color: var(--dim); white-space: nowrap; }
 @media (max-width: 900px) { .outline-state { display: none; } }
+
+/* ---------------- 多课程 / 磁盘存储 ---------------- */
+.course-select {
+  max-width: 220px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 10px; background: #fff; color: var(--ink); font-size: 13px;
+  font-weight: 600; cursor: pointer;
+}
+.course-select:focus { outline: none; border-color: var(--primary); }
+.course-select:disabled { opacity: .5; cursor: not-allowed; }
+
+.storage-line { font-size: 12px; color: var(--dim); margin: -12px auto 20px; text-align: center; }
+.storage-notice {
+  background: #fff8e6; border: 1px solid #f6d98a; color: #8a6100;
+  border-radius: 12px; padding: 10px 14px; font-size: 12px; line-height: 1.6;
+  margin: 0 auto 18px; max-width: 620px; text-align: left;
+}
+.storage-notice.slim {
+  max-width: none; margin: 0; border-radius: 0; border-width: 0 0 1px;
+  text-align: center; padding: 7px 14px;
+}
+.setup-block {
+  background: var(--primary-soft); border: 1px solid #dadcff; border-radius: 14px;
+  padding: 18px; text-align: center; margin-bottom: 20px;
+}
+.setup-block b { display: block; color: var(--primary-deep); margin-bottom: 8px; }
+.setup-block p { margin: 0 0 14px; font-size: 12px; line-height: 1.7; }
+.welcome-courses {
+  text-align: left; background: #fafbff; border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px 16px; margin-bottom: 22px;
+}
+.course-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.course-chip {
+  border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+  border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer;
+}
+.course-chip:hover { border-color: var(--primary); }
+.course-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.course-manage-list {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 320px; overflow: auto; margin-bottom: 18px;
+}
+.course-manage-row {
+  display: flex; align-items: center; gap: 10px; justify-content: space-between;
+  border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 14px;
+  background: #fff;
+}
+.course-manage-row.active { border-color: var(--primary); background: var(--primary-soft); }
+.course-manage-open {
+  flex: 1; text-align: left; border: 0; background: transparent;
+  color: var(--ink); font-size: 14px; font-weight: 600; cursor: pointer;
+}
+@media (max-width: 900px) {
+  .topbar { flex-wrap: wrap; height: auto; padding: 10px 16px; gap: 10px; }
+  .course-select { order: 3; max-width: 100%; }
+}

@@ -1,11 +1,11 @@
 /**
  * 学习系统核心引擎：三级闯关、错题生命周期、解析规则、大检测、AI 判分。
- * 状态存 localStorage；题号来自内容本身，任何移出/重排都不改变题号。
+ * 状态经 fsstore 写入本地磁盘（降级时写 localStorage）；每门课程独立存档，互不覆盖。
+ * 题号来自内容本身，任何移出/重排都不改变题号。
  */
 
 import { findQuestion } from './parser.js';
-
-const STORAGE_KEY = 'xuexi-system-state-v1';
+import * as store from './fsstore.js';
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
@@ -70,13 +70,14 @@ export function sectionHasCards(course, levelId, sectionId) {
   return sec.cardIds.length > 0 || lv.cards.some((c) => c.sectionId === sectionId);
 }
 
-export function createInitialState(course) {
+export function createInitialState(course, courseKey = '') {
   const levelStates = {};
   course.levels.forEach((lv, i) => {
     levelStates[lv.id] = freshLevelState(i === 0);
   });
   return {
     version: 1,
+    courseKey,
     levelId: course.levels[0]?.id || 'primary',
     levelStates,
     attempts: {},
@@ -85,13 +86,16 @@ export function createInitialState(course) {
   };
 }
 
-export function loadState(course) {
+/**
+ * 载入某课程的进度。
+ * saved 由调用方从 fsstore.readProgress(courseKey) 异步取出后传入，
+ * 保持本函数同步，避免改动引擎内大量同步调用点。
+ */
+export function loadState(course, courseKey = '', saved = null) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialState(course);
-    const saved = JSON.parse(raw);
-    if (saved.version !== 1) return createInitialState(course);
-    const base = createInitialState(course);
+    if (!saved) return createInitialState(course, courseKey);
+    if (saved.version !== 1) return createInitialState(course, courseKey);
+    const base = createInitialState(course, courseKey);
     // 必须深合并每个 levelState：旧版存档没有 cardsRead 等新字段，
     // 浅合并会让 saved.levelStates[id] 整个覆盖 base，导致新字段缺失 → areCardsRead 崩溃 → 白屏。
     const mergedLevelStates = {};
@@ -109,15 +113,20 @@ export function loadState(course) {
       attempts: saved.attempts || {},
     };
     if (!course.levels.some((l) => l.id === merged.levelId)) merged.levelId = course.levels[0].id;
+    merged.courseKey = courseKey; // 以当前课程为准，避免存档里的旧值串课
     return merged;
   } catch {
-    return createInitialState(course);
+    return createInitialState(course, courseKey);
   }
 }
 
+/**
+ * 同步调用、异步落盘：把 state 写回它所属课程的 <课程名>.progress.json。
+ * fsstore.writeProgress 内部已捕获异常，这里再兜一层防止意外 reject。
+ */
 export function saveState(state) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (state && state.courseKey) store.writeProgress(state.courseKey, state).catch(() => {});
   } catch (e) {
     console.warn('保存进度失败', e);
   }
@@ -128,8 +137,8 @@ export function saveSettings(state, settings) {
   saveState(state);
 }
 
-export function resetProgress(course) {
-  const state = createInitialState(course);
+export function resetProgress(course, courseKey = '') {
+  const state = createInitialState(course, courseKey);
   saveState(state);
   return state;
 }

@@ -5,12 +5,15 @@
 
 import { parseCourse, LEVELS, findQuestion } from './parser.js';
 import * as engine from './engine.js';
+import * as store from './fsstore.js';
 import { DEMO_MARKDOWN } from './demo-content.js';
 
 const root = document.getElementById('app');
 
 let course = null;
 let state = null;
+let courseKey = '';       // 当前课程标识（= 磁盘上的文件名前缀）
+let courses = [];         // 数据目录里的全部课程
 let pendingSettings = null;
 const ui = {
   view: 'question', // question | cards | section | levelcleared | granddone
@@ -24,6 +27,7 @@ const ui = {
   judging: false,
   settingsOpen: false,
   importOpen: false,
+  coursesOpen: false,
   celebrate: false,
   toast: null,
 };
@@ -96,15 +100,83 @@ function confetti() {
 
 /* ---------------- 课程加载 ---------------- */
 
-function loadMarkdown(md) {
+/** 从 Markdown 一级标题（或文件名）提取课程标识，并清洗为合法文件名 */
+function deriveCourseKey(md, filename) {
+  let title = '';
+  try { title = parseCourse(md).title || ''; } catch { /* 解析失败则用文件名 */ }
+  if (!title || title === '我的课程') {
+    title = String(filename || '').replace(/\.(md|txt|markdown)$/i, '').trim();
+  }
+  return store.sanitizeCourseKey(title);
+}
+
+/** 打开数据目录里的某门课程：读 md + 读该课程独立进度 */
+async function openCourse(key) {
+  const md = await store.readCourse(key);
+  if (!md) throw new Error('课程文件不存在或为空');
+  const saved = await store.readProgress(key);
+  loadMarkdown(md, key, saved);
+  await store.setLastCourse(key);
+}
+
+/** 选择/更换学习数据目录（用户取消会抛 AbortError） */
+async function pickDirFlow() {
+  try {
+    await store.pickDirectory();
+    courses = await store.listCourses();
+    ui.settingsOpen = false;
+    ui.importOpen = false;
+    ui.coursesOpen = false;
+    // 换了目录就等于换了一批课程，不能继续显示旧目录里的课程
+    course = null; state = null; courseKey = '';
+    if (courses.length) {
+      try { await openCourse(courses[0]); } catch { /* 文件损坏则回欢迎页 */ }
+    }
+    render();
+    showToast('学习数据目录已设置');
+  } catch (e) {
+    render();
+    if (e && e.name !== 'AbortError') showToast('设置目录失败：' + (e.message || e), 'warn');
+  }
+}
+
+/** 导入前确保存储可用：支持磁盘 API 但还没选目录时，先引导用户选目录 */
+async function ensureReady() {
+  if (!store.isFsSupported()) return true; // localStorage 降级可用
+  if (store.hasDirectory()) return true;
+  try {
+    await store.pickDirectory();
+    courses = await store.listCourses();
+    return true;
+  } catch (e) {
+    if (e && e.name !== 'AbortError') showToast('设置目录失败：' + (e.message || e), 'warn');
+    render();
+    return false;
+  }
+}
+
+/** 导入（或覆盖）一门课程。导入会重置这门课的进度，不影响其它课程。 */
+async function importMarkdown(md, filename) {
+  if (!await ensureReady()) return;
+  const key = deriveCourseKey(md, filename);
+  const exists = courses.includes(key);
+  if (exists && !window.confirm(`课程「${key}」已存在。覆盖会重置这门课程的进度（其它课程不受影响）。确定继续吗？`)) return;
+  await store.writeCourse(key, md);
+  await store.clearProgress(key); // 导入 = 这门课从头开始
+  courses = await store.listCourses();
+  await openCourse(key);
+  showToast(exists ? `课程「${key}」已覆盖，进度已重置` : `课程「${key}」已导入`);
+}
+
+function loadMarkdown(md, key, saved) {
+  courseKey = key;
   course = parseCourse(md);
-  state = engine.loadState(course);
+  state = engine.loadState(course, courseKey, saved || null);
   if (pendingSettings) {
     state.settings = { ...state.settings, ...pendingSettings };
     pendingSettings = null;
     engine.saveState(state);
   }
-  try { localStorage.setItem('xuexi-system-course-md', md); } catch { /* 忽略配额错误 */ }
   // 学习流程：进来先学卡片（全书概览/逻辑），不是直接刷题
   ui.view = 'cards';
   ui.sectionId = null;
@@ -133,6 +205,7 @@ function render() {
   const q = state.current.qid ? findQuestion(course, state.current.qid) : null;
   root.innerHTML = `
     ${renderHeader(lv)}
+    ${store.getWarning() ? `<div class="storage-notice slim">⚠ ${escapeHtml(store.getWarning())}</div>` : ''}
     <div class="layout">
       ${renderSidebar(lv)}
       <main class="main" id="main">
@@ -142,6 +215,7 @@ function render() {
     ${ui.feedback ? renderFeedback(q) : ''}
     ${ui.settingsOpen ? renderSettings() : ''}
     ${ui.importOpen ? renderImport() : ''}
+    ${ui.coursesOpen ? renderCourses() : ''}
     ${ui.celebrate ? renderCelebration() : ''}
     ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
   `;
@@ -153,6 +227,11 @@ function render() {
 }
 
 function renderWelcome() {
+  const warning = store.getWarning();
+  const needSetup = store.isFsSupported() && !store.hasDirectory();
+  const storageTip = store.hasDirectory()
+    ? '课程与进度保存在你选择的本地目录中，刷新后自动恢复。'
+    : (store.isFsSupported() ? '尚未选择学习数据目录，导入课程前需要先选一个本地文件夹。' : '当前为浏览器存储模式。');
   return `
     <div class="welcome">
       <div class="welcome-glow"></div>
@@ -160,6 +239,22 @@ function renderWelcome() {
         <div class="logo-mark">学</div>
         <h1>从零到精通 · 学习系统</h1>
         <p class="welcome-sub">按「初级 → 中级 → 高级」自动带你走完全程。四种题型自适应，错题不过夜，AI 按采分点判分。</p>
+        <div class="storage-line">${escapeHtml(storageTip)}</div>
+        ${warning ? `<div class="storage-notice">⚠ ${escapeHtml(warning)}</div>` : ''}
+        ${needSetup ? `
+          <div class="setup-block">
+            <b>第一步：选择学习数据目录</b>
+            <p class="dim">课程 Markdown 和进度都会写进这个文件夹，刷新后自动恢复。建议选一个专门存放学习数据的文件夹。</p>
+            <button class="btn primary lg" data-act="choose-directory">选择学习数据目录</button>
+          </div>` : ''}
+        ${courses.length ? `
+          <div class="welcome-courses">
+            <div class="panel-title">已有课程（${courses.length}）</div>
+            <div class="course-chips">
+              ${courses.map((k) => `<button class="course-chip ${k === courseKey ? 'active' : ''}" data-act="switch-course" data-course="${escapeHtml(k)}">${escapeHtml(k)}</button>`).join('')}
+            </div>
+            <button class="link-btn" data-act="open-courses">管理 / 删除课程</button>
+          </div>` : ''}
         <div class="welcome-features">
           <div><b>三级闯关</b><span>刷一遍 + 清错题 + 大检测，全部完成才放行</span></div>
           <div><b>四种题型</b><span>选择 / 填空 / 问答 / 名词解释，按级别声明适配</span></div>
@@ -173,6 +268,7 @@ function renderWelcome() {
       </div>
       ${ui.settingsOpen ? renderSettings() : ''}
       ${ui.importOpen ? renderImport() : ''}
+      ${ui.coursesOpen ? renderCourses() : ''}
       ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
     </div>
   `;
@@ -182,6 +278,9 @@ function renderHeader(lv) {
   return `
     <header class="topbar">
       <div class="brand"><span class="logo-dot">学</span><span>学习系统</span></div>
+      <select class="course-select" data-act="switch-course" title="切换课程" ${courses.length ? '' : 'disabled'}>
+        ${courses.map((k) => `<option value="${escapeHtml(k)}" ${k === courseKey ? 'selected' : ''}>${escapeHtml(k)}</option>`).join('') || '<option>（暂无课程）</option>'}
+      </select>
       <nav class="level-tabs">
         ${LEVELS.map((l, i) => {
           const ls = state.levelStates[l.id];
@@ -193,6 +292,7 @@ function renderHeader(lv) {
         }).join('')}
       </nav>
       <div class="top-actions">
+        <button class="icon-btn" data-act="open-courses" title="课程管理">课程</button>
         <button class="icon-btn" data-act="open-import" title="导入课程">导入</button>
         <button class="icon-btn" data-act="open-settings" title="设置">设置</button>
       </div>
@@ -562,11 +662,34 @@ function renderImport() {
     <div class="modal-mask" data-act="close-modals">
       <div class="modal" data-act="overlay-noop">
         <div class="modal-head"><h3>导入 Markdown 课程</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
-        <p class="dim">导入按「Prompt文档.md」格式生成的内容：# 级别 / ## 章节与题目 / ### 学习卡片 / --- 分隔题目。导入会重置当前进度。</p>
+        <p class="dim">导入按「Prompt文档.md」格式生成的内容：# 级别 / ## 章节与题目 / ### 学习卡片 / --- 分隔题目。课程会被保存为一个独立文件，同名覆盖会重置该课程进度，其它课程不受影响。</p>
         <label class="file-label">选择 .md 文件<input type="file" id="md-file" accept=".md,.txt,.markdown"></label>
         <div class="modal-actions">
           <button class="btn ghost" data-act="copy-prompt">复制内容生成 Prompt</button>
           <button class="btn primary" data-act="do-import">导入</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCourses() {
+  const fsMode = store.hasDirectory();
+  return `
+    <div class="modal-mask" data-act="close-modals">
+      <div class="modal" data-act="overlay-noop">
+        <div class="modal-head"><h3>课程管理</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
+        <p class="dim">存储位置：${fsMode ? '本地磁盘 · 学习数据目录' : '浏览器本地存储（降级模式）'}。每门课程有独立的 .md 与 .progress.json 文件。</p>
+        <div class="course-manage-list">
+          ${courses.length ? courses.map((k) => `
+            <div class="course-manage-row ${k === courseKey ? 'active' : ''}">
+              <button class="course-manage-open" data-act="switch-course" data-course="${escapeHtml(k)}">${escapeHtml(k)}${k === courseKey ? ' · 当前' : ''}</button>
+              <button class="btn ghost sm" data-act="delete-course" data-course="${escapeHtml(k)}">删除</button>
+            </div>`).join('') : '<div class="dim">暂无课程，先导入一个 Markdown 课程。</div>'}
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" data-act="choose-directory" ${store.isFsSupported() ? '' : 'disabled'}>选择 / 更换数据目录</button>
+          <button class="btn primary" data-act="open-import">导入新课程</button>
         </div>
       </div>
     </div>
@@ -700,7 +823,7 @@ function openCardQuestions(qid) {
 
 function resetProgress() {
   if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
-  state = engine.resetProgress(course);
+  state = engine.resetProgress(course, courseKey);
   ui.view = 'cards'; // 重置后回到学习流程第一步：先学卡片
   ui.feedback = null;
   const first = course.levels[0];
@@ -717,11 +840,47 @@ root.addEventListener('click', (e) => {
   const act = el.dataset.act;
 
   if (act === 'overlay-noop') return;
-  if (act === 'use-demo') { loadMarkdown(DEMO_MARKDOWN); return; }
+  if (act === 'use-demo') {
+    ui.importOpen = false; ui.coursesOpen = false;
+    importMarkdown(DEMO_MARKDOWN, '内置示例课程.md');
+    return;
+  }
   if (act === 'open-settings') { ui.settingsOpen = true; render(); return; }
-  if (act === 'open-import') { ui.importOpen = true; render(); return; }
-  if (act === 'close-modals') { ui.settingsOpen = false; ui.importOpen = false; render(); return; }
+  if (act === 'open-import') { ui.importOpen = true; ui.coursesOpen = false; render(); return; }
+  if (act === 'open-courses') { ui.coursesOpen = true; render(); return; }
+  if (act === 'choose-directory') { pickDirFlow(); return; }
+  if (act === 'close-modals') {
+    ui.settingsOpen = false; ui.importOpen = false; ui.coursesOpen = false;
+    render(); return;
+  }
   if (act === 'go-welcome') { course = null; state = null; render(); return; }
+
+  if (act === 'switch-course') {
+    const key = el.dataset.course;
+    if (!key || key === courseKey) { ui.coursesOpen = false; render(); return; }
+    openCourse(key)
+      .then(() => { ui.coursesOpen = false; render(); })
+      .catch((e) => showToast('切换课程失败：' + (e.message || e), 'warn'));
+    return;
+  }
+
+  if (act === 'delete-course') {
+    const key = el.dataset.course;
+    if (!key) return;
+    if (!window.confirm(`确定删除课程「${key}」吗？该课程的 Markdown 和进度文件都会被删除，且不可恢复。`)) return;
+    (async () => {
+      await store.deleteCourse(key);
+      courses = await store.listCourses();
+      if (key === courseKey) {
+        course = null; state = null; courseKey = '';
+        const next = courses[0];
+        if (next) await openCourse(next);
+      }
+      render();
+      showToast(`课程「${key}」已删除`);
+    })().catch((e) => showToast('删除课程失败：' + (e.message || e), 'warn'));
+    return;
+  }
 
   if (act === 'save-settings') {
     const values = {
@@ -754,9 +913,10 @@ root.addEventListener('click', (e) => {
     const reader = new FileReader();
     reader.onload = () => {
       ui.importOpen = false;
-      loadMarkdown(String(reader.result));
-      showToast('课程已导入，进度已重置');
+      importMarkdown(String(reader.result), file.name)
+        .catch((e) => showToast('导入失败：' + (e.message || e), 'warn'));
     };
+    reader.onerror = () => showToast('读取文件失败', 'warn');
     reader.readAsText(file);
     return;
   }
@@ -896,6 +1056,16 @@ root.addEventListener('input', (e) => {
   if (e.target.id === 'answer-input') ui.answerDraft = e.target.value;
 });
 
+root.addEventListener('change', (e) => {
+  if (e.target.matches('.course-select')) {
+    const key = e.target.value;
+    if (!key || key === courseKey) return;
+    openCourse(key)
+      .then(() => render())
+      .catch((err) => showToast('切换课程失败：' + (err.message || err), 'warn'));
+  }
+});
+
 /* ---------------- 启动 ---------------- */
 
 // 全局错误兜底：任何未捕获错误都显示在页面上，绝不留白屏
@@ -918,21 +1088,27 @@ function safeRender() {
     root.innerHTML = `<div style="padding:30px;font-family:monospace;color:#b00;background:#fff">
       <h2>渲染失败（错误已捕获，不再白屏）</h2>
       <pre style="white-space:pre-wrap;font-size:13px">${escapeHtml(err?.stack || String(err))}</pre>
-      <button class="btn" onclick="localStorage.removeItem('xuexi-system-course-md');localStorage.removeItem('xuexi-system-state-v1');location.reload()">清除本地数据并重载</button>
+      <button class="btn" onclick="location.reload()">重新加载</button>
     </div>`;
   }
 }
 
-const savedMd = localStorage.getItem('xuexi-system-course-md');
-if (savedMd) {
-  try { loadMarkdown(savedMd); }
-  catch (err) {
-    // 旧存档与新代码不兼容：清掉坏数据，回到欢迎页，而不是白屏
-    console.error('加载存档失败', err);
-    try { localStorage.removeItem('xuexi-system-course-md'); localStorage.removeItem('xuexi-system-state-v1'); } catch {}
-    course = null; state = null;
-    safeRender();
+(async function boot() {
+  await store.init();
+  courses = await store.listCourses();
+  // 有磁盘目录（或处于降级模式）时，自动恢复上次课程；否则停在欢迎页引导选目录
+  if (!store.isFsSupported() || store.hasDirectory()) {
+    const last = await store.getLastCourse();
+    const key = last && courses.includes(last) ? last : courses[0];
+    if (key) {
+      try {
+        await openCourse(key);
+        return;
+      } catch (e) {
+        console.error('加载课程失败', e);
+        showToast('加载课程失败：' + (e.message || e), 'warn');
+      }
+    }
   }
-} else {
   safeRender();
-}
+})();

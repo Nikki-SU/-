@@ -229,27 +229,61 @@ export function parseCourse(markdown) {
       const title = cleanTitle(rawLine);
       const lid = levelIdFromTitle(title);
       if (lid) {
-        level = {
-          id: lid,
-          name: LEVELS.find((l) => l.id === lid)?.name || title,
-          declaredTypes: null,
-          introLines: [],
-          sections: [],
-          cards: [],
-          questions: [],
-        };
-        course.levels.push(level);
+        // 连续的同级别标题（如正文 + 补漏文件都标"高级"）合并到同一级别，避免重复关卡
+        const last = course.levels[course.levels.length - 1];
+        if (last && last.id === lid) {
+          level = last; // 紧接着上一个级别、且 id 相同 → 合并
+        } else {
+          level = {
+            id: lid,
+            name: LEVELS.find((l) => l.id === lid)?.name || title,
+            declaredTypes: null,
+            introLines: [],
+            sections: [],
+            cards: [],
+            questions: [],
+          };
+          course.levels.push(level);
+        }
         section = null;
+        card = null;
       } else if (!docTitle) {
         docTitle = title;
       }
       continue;
     }
 
-    // 三级标题：学习卡片
+    // 三级标题：学习卡片（只把"学习卡片N："开头的识别为卡片）
     if (/^###\s+/.test(rawLine)) {
       flushQuestion();
-      const title = cleanTitle(rawLine).replace(/^学习卡片\d*[：:.]?\s*/, '');
+      const rawTitle = cleanTitle(rawLine);
+      if (!/^学习卡片\d*[：:.]/.test(rawTitle)) {
+        // 三级标题里的"期中/期末综合"：识别为特殊 section
+        flushCard();
+        const t = sectionTypeFromTitle(rawTitle);
+        if (t === 'midterm' || t === 'final' || t === 'comprehensive') {
+          if (t === 'midterm') course.hasMidterm = true;
+          section = {
+            id: `${level ? level.id : 'x'}-sec-${level ? level.sections.length + 1 : 1}`,
+            levelId: level ? level.id : null,
+            type: t,
+            title: rawTitle,
+            lines: [],
+            cardIds: [],
+            questionIds: [],
+          };
+          if (level) level.sections.push(section);
+          continue;
+        }
+        // 其它三级标题（如"本章例题与习题"）当普通内容行处理
+        if (card) card.lines.push(rawLine);
+        else if (question) question.lines.push(rawLine);
+        else if (section) section.lines.push(rawLine);
+        else if (level) level.introLines.push(rawLine);
+        continue;
+      }
+      flushCard(); // 关键：保存上一张卡片，否则会被覆盖丢失
+      const title = rawTitle.replace(/^学习卡片\d*[：:.]?\s*/, '');
       card = {
         id: `${level ? level.id : 'x'}-card-${level ? level.cards.length + 1 : 1}`,
         levelId: level ? level.id : null,

@@ -299,12 +299,17 @@ export function parseCourse(markdown) {
     // 二级标题：章节 或 题目
     if (/^##\s+/.test(rawLine)) {
       flushQuestion();
-      flushCard();
       const title = cleanTitle(rawLine);
       const h = questionHeader(title);
       if (h && level) {
+        // 卡片级学习单元：题目紧跟在「学习卡片N」之后，归属于该卡片。
+        // 这里刻意不 flushCard —— card 保持存活，finalizeQuestion 会把 cardId 写进题目，
+        // flushQuestion 也会把题 id 追加到 card.questionIds。
         question = { ...h, lines: [] };
       } else {
+        // 非题目的二级标题（章、章末练习、综合）才是卡片边界：
+        // 结束上一张卡片，使其后的题目不再归属于任何卡片。
+        flushCard();
         const type = sectionTypeFromTitle(title);
         if (type === 'midterm') course.hasMidterm = true;
         section = {

@@ -16,7 +16,7 @@ let courseKey = '';       // 当前课程标识（= 磁盘上的文件名前缀�
 let courses = [];         // 数据目录里的全部课程
 let pendingSettings = null;
 const ui = {
-  view: 'question', // question | cards | section | levelcleared | granddone
+  view: 'question', // question | card | cards | section | levelcleared | granddone
   sectionId: null,
   cardId: null,
   feedback: null,
@@ -177,8 +177,8 @@ function loadMarkdown(md, key, saved) {
     pendingSettings = null;
     engine.saveState(state);
   }
-  // 学习流程：进来先学卡片（全书概览/逻辑），不是直接刷题
-  ui.view = 'cards';
+  // 学习流程：进来先学第一张卡片（图文+例子+讲解例题），不是直接刷题
+  ui.view = 'card';
   ui.sectionId = null;
   ui.cardId = null;
   ui.feedback = null;
@@ -190,6 +190,9 @@ function loadMarkdown(md, key, saved) {
   if (first.questions.length) state.current.qid = first.questions[0].id;
   const firstSection = first.sections.find((s) => s.type === 'overview') || first.sections[0];
   ui.sectionId = firstSection ? firstSection.id : null;
+  const firstCard = engine.firstLevelCard(course, first.id);
+  ui.cardId = firstCard ? firstCard.id : null;
+  if (!firstCard && firstSection) ui.view = 'cards'; // 旧格式无卡片时退回整节卡片视图
   engine.saveState(state);
   render();
 }
@@ -304,8 +307,10 @@ function renderSidebar(lv) {
   const ls = state.levelStates[lv.id];
   const total = lv.questions.length;
   const studied = ls.studiedIds.length;
+  const totalCards = lv.cards.length;
+  const readCards = (ls.readCardIds || []).length;
   const modes = [
-    { id: 'study', name: '学习刷题', icon: '✎', desc: '按章节顺序刷一遍' },
+    { id: 'study', name: '学习刷题', icon: '✎', desc: '卡片→例题→习题，逐卡循环' },
     { id: 'wrong', name: '错题本', icon: '✕', desc: `清空 ${ls.wrongIds.length} 道错题`, badge: ls.wrongIds.length },
     { id: 'grand', name: '大检测', icon: '✓', desc: ls.grandDone ? '已完成' : '全部题重过一遍' },
   ];
@@ -317,13 +322,15 @@ function renderSidebar(lv) {
           <div class="ring" style="--p:${total ? Math.round((studied / total) * 100) : 0}%"><span>${total ? Math.round((studied / total) * 100) : 0}%</span></div>
           <div class="ring-info">
             <div>已刷 <b>${studied}</b> / ${total}</div>
-            <div class="dim">错题 ${ls.wrongIds.length} · 大检测 ${ls.grandDone ? '完成' : '未开始'}</div>
+            <div class="dim">卡片 ${readCards}/${totalCards} 已学 · 错题 ${ls.wrongIds.length}</div>
+            <div class="dim">大检测 ${ls.grandDone ? '完成' : '未开始'}</div>
           </div>
         </div>
         <div class="check-list">
-          <div class="${studied === total && total > 0 ? 'ok' : ''}">① 刷完全部题目</div>
-          <div class="${ls.wrongIds.length === 0 ? 'ok' : ''}">② 清空错题库</div>
-          <div class="${ls.grandDone && ls.grandWrongCleared ? 'ok' : ''}">③ 大检测 + 清错题</div>
+          <div class="${totalCards > 0 && readCards >= totalCards ? 'ok' : ''}">① 学完全部卡片（图文+例题）</div>
+          <div class="${studied === total && total > 0 ? 'ok' : ''}">② 刷完全部题目</div>
+          <div class="${ls.wrongIds.length === 0 ? 'ok' : ''}">③ 清空错题库</div>
+          <div class="${ls.grandDone && ls.grandWrongCleared ? 'ok' : ''}">④ 大检测 + 清错题</div>
         </div>
         ${ls.cleared ? '<div class="clear-badge">✓ 本级已通关，下一级已解锁</div>' : ''}
       </section>
@@ -361,6 +368,7 @@ function renderMain(lv, q) {
   if (ui.view === 'levelcleared') return renderLevelCleared(lv);
   if (ui.view === 'granddone') return renderGrandDone(lv);
   if (ui.view === 'section') return renderOutlineView(lv);
+  if (ui.view === 'card') return renderCardView(lv);
   if (ui.view === 'cards') return renderCardsView(lv);
   return renderQuestionView(lv, q);
 }
@@ -398,9 +406,42 @@ function renderOutlineView(lv) {
 }
 
 /**
- * 学习流程第一步：学卡片。
- * 用户要求的学习顺序：先看本章卡片（图文+例子）→ 才做题。
- * 所以学习模式下，每章必须先到这里把卡片学完，才能点"开始做题"进入练习。
+ * 卡片级学习单元：一次只学一张卡片（PPT 原图 + 文字讲解 + 例子 + 带讲解的例题）。
+ * 学完点「做这卡的题」直接进入这张卡片自己的习题，做完再进入下一张卡片。
+ * 流程：卡片1 → 例题1 → 习题1 → 卡片2 → …… → 章末练习。
+ */
+function renderCardView(lv) {
+  let card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
+  if (!card) return renderCardsView(lv); // 旧格式没有卡片时回退
+  ui.cardId = card.id;
+  const idx = lv.cards.findIndex((c) => c.id === card.id);
+  const section = lv.sections.find((s) => s.id === card.sectionId);
+  const qids = card.questionIds || lv.questions.filter((q) => q.cardId === card.id).map((q) => q.id);
+  const done = engine.isCardRead(state, card.id);
+  const hasImg = /data:image\/|<img\s/i.test(card.content);
+  return `
+    <div class="study-view card-study">
+      <div class="view-head">
+        <div>
+          <div class="eyebrow">${lv.name} · 第 ${idx + 1} / ${lv.cards.length} 张卡片 · 卡片级学习</div>
+          <h2>${escapeHtml(card.title)}</h2>
+          <p class="dim flow-hint">按顺序来：先看这张卡片的图文与例子，读懂例题讲解，然后做它自己的 ${qids.length} 道题。${section ? '所在章节：' + escapeHtml(section.title) : ''}</p>
+        </div>
+        <button class="btn ghost" data-act="show-outline">课程目录</button>
+      </div>
+      <article class="learn-card">
+        <div class="learn-card-head"><span class="dot"></span>卡片 ${idx + 1} · 图文讲解${hasImg ? '（含 PPT 原图）' : ''}</div>
+        <div class="learn-card-body card-rich">${rich(card.content) || '<span class="dim">（卡片内容为空）</span>'}</div>
+      </article>
+      <div class="flow-cta">
+        <button class="btn primary lg" data-act="card-done">${done ? '学完了，再做这卡的题 →' : '学完了，做这卡的题 →'}</button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * 旧格式回退：一节多张卡片同时展示（新格式已不用，保留兼容）。
  */
 function renderCardsView(lv) {
   const section = lv.sections.find((s) => s.id === ui.sectionId);
@@ -713,6 +754,9 @@ function goToQuestion(id) {
   ui.selected = [];
   ui.judging = false;
   ui.view = 'question';
+  const q = id ? findQuestion(course, id) : null;
+  if (q && q.cardId) ui.cardId = q.cardId;
+  if (q && q.sectionId) ui.sectionId = q.sectionId;
   state.current.qid = id || null;
   engine.saveState(state);
   render();
@@ -746,6 +790,22 @@ function goNext() {
       ui.feedback = null;
       render();
       return;
+    }
+  }
+  // 卡片级循环：跨过卡片边界时，先显示下一张卡片（图文+例子+讲解例题），
+  // 而不是直接把它的习题甩给用户。
+  if (mode === 'study' && next) {
+    const nextQ = findQuestion(course, next);
+    if (nextQ && nextQ.cardId && nextQ.cardId !== q.cardId) {
+      const card = engine.cardById(course, nextQ.cardId);
+      if (card) {
+        ui.cardId = card.id;
+        ui.sectionId = card.sectionId || ui.sectionId;
+        ui.view = 'card';
+        ui.feedback = null;
+        render();
+        return;
+      }
     }
   }
   goToQuestion(next);
@@ -824,12 +884,19 @@ function openCardQuestions(qid) {
 function resetProgress() {
   if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
   state = engine.resetProgress(course, courseKey);
-  ui.view = 'cards'; // 重置后回到学习流程第一步：先学卡片
   ui.feedback = null;
   const first = course.levels[0];
   state.current = { mode: 'study', qid: null, index: 0 };
-  const sec = first.sections.find((s) => s.type === 'overview') || first.sections[0];
-  ui.sectionId = sec ? sec.id : null;
+  const firstCard = engine.firstLevelCard(course, first.id);
+  if (firstCard) {
+    ui.cardId = firstCard.id;
+    ui.sectionId = firstCard.sectionId;
+    ui.view = 'card'; // 重置后回到学习流程第一步：先学第一张卡片
+  } else {
+    const sec = first.sections.find((s) => s.type === 'overview') || first.sections[0];
+    ui.sectionId = sec ? sec.id : null;
+    ui.view = 'cards';
+  }
   render();
   showToast('进度已重置，请从卡片重新学起');
 }
@@ -926,11 +993,18 @@ root.addEventListener('click', (e) => {
   if (act === 'switch-level') {
     const ok = engine.switchLevel(state, course, el.dataset.level);
     if (!ok) { showToast('先完成上一级才能解锁', 'warn'); return; }
-    ui.view = 'question';
     ui.feedback = null;
     const lv = course.levels.find((l) => l.id === state.levelId);
-    const sec = lv.sections.find((s) => s.type === 'overview' || s.type === 'logic') || lv.sections[0];
-    ui.sectionId = sec ? sec.id : null;
+    const firstCard = engine.firstLevelCard(course, lv.id);
+    if (firstCard) {
+      ui.cardId = firstCard.id;
+      ui.sectionId = firstCard.sectionId;
+      ui.view = 'card';
+    } else {
+      const sec = lv.sections.find((s) => s.type === 'overview' || s.type === 'logic') || lv.sections[0];
+      ui.sectionId = sec ? sec.id : null;
+      ui.view = 'question';
+    }
     state.current.qid = lv.questions[0]?.id || null;
     render();
     return;
@@ -941,10 +1015,14 @@ root.addEventListener('click', (e) => {
     if (mode === 'grand') {
       // 大检测不是并列入口，是流程终点：必须「所有章节层级学完 + 全部题刷过 + 错题库清空」
       const lv = course.levels.find((l) => l.id === state.levelId);
-      const unread = lv.sections.filter((s) => engine.sectionHasCards(course, lv.id, s.id) && !engine.areCardsRead(state, s.id));
+      const unread = lv.sections.filter((s) => engine.sectionHasCards(course, lv.id, s.id) && !engine.sectionCardsAllRead(state, course, s.id));
       if (unread.length) {
         showToast(`还有 ${unread.length} 节的知识卡片没学完，学完所有章节才能大检测`, 'warn');
-        ui.sectionId = unread[0].id; ui.view = 'cards'; render();
+        const card = engine.sectionCards(course, lv.id, unread[0].id)[0];
+        ui.sectionId = unread[0].id;
+        if (card) { ui.cardId = card.id; ui.view = 'card'; }
+        else ui.view = 'cards';
+        render();
         return;
       }
       const chk = engine.checkLevelClear(state, course);
@@ -958,8 +1036,20 @@ root.addEventListener('click', (e) => {
       }
       engine.markGrandStarted(state);
     } else engine.switchMode(state, mode);
-    ui.view = 'question';
     ui.feedback = null;
+    if (mode === 'study') {
+      const lv = course.levels.find((l) => l.id === state.levelId);
+      // 学习模式永远从第一张（或第一张没学过的）卡片开始，不能直接跳去刷题
+      const nextCard = lv.cards.find((c) => !engine.isCardRead(state, c.id)) || lv.cards[0];
+      if (nextCard) {
+        ui.cardId = nextCard.id;
+        ui.sectionId = nextCard.sectionId;
+        ui.view = 'card';
+        render();
+        return;
+      }
+    }
+    ui.view = 'question';
     const queue = engine.getQueue(state, course);
     state.current.qid = queue[0] || null;
     render();
@@ -969,8 +1059,18 @@ root.addEventListener('click', (e) => {
 
   if (act === 'open-section') {
     ui.sectionId = el.dataset.section;
-    ui.view = 'cards';
     ui.feedback = null;
+    const lvNow = course.levels.find((l) => l.id === state.levelId);
+    const secNow = lvNow?.sections.find((s) => s.id === ui.sectionId);
+    const firstCard = secNow ? engine.sectionCards(course, lvNow.id, secNow.id)[0] : null;
+    if (firstCard) {
+      ui.cardId = firstCard.id;
+      ui.view = 'card';
+    } else {
+      ui.view = 'cards'; // 无卡片的节（章末/综合）直接看题目入口
+      const firstQ = lvNow?.questions.find((q) => q.sectionId === ui.sectionId);
+      if (firstQ) state.current.qid = firstQ.id;
+    }
     render();
     return;
   }
@@ -982,7 +1082,35 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 学习流程第一步完成：标记卡片已学，进入该节题目（卡片 → 题目，不能跳过卡片直接刷题）
+  // 卡片级循环：学完当前卡片 → 进入这张卡片自己的习题（例题已在卡片内讲解）
+  if (act === 'card-done') {
+    const lv = course.levels.find((l) => l.id === state.levelId);
+    const card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
+    if (!card) { showToast('没有可学的卡片', 'warn'); return; }
+    engine.markCardRead(state, card.id);
+    // 该节卡片全部学过后，同步 section 级标记（兼容大检测前置条件）
+    const secCards = engine.sectionCards(course, lv.id, card.sectionId);
+    if (secCards.length && secCards.every((c) => engine.isCardRead(state, c.id))) {
+      engine.markCardsRead(state, card.sectionId);
+    }
+    engine.switchMode(state, 'study');
+    const cardQs = engine.cardQuestions(course, card.id);
+    const firstQ = cardQs[0] || lv.questions.find((q) => q.sectionId === card.sectionId) || lv.questions[0];
+    if (!firstQ) {
+      // 这张卡片没有题：看看下一张卡片
+      const idx = lv.cards.findIndex((c) => c.id === card.id);
+      const next = lv.cards[idx + 1];
+      if (next) { ui.cardId = next.id; ui.view = 'card'; render(); }
+      else { ui.view = 'section'; render(); }
+      return;
+    }
+    ui.cardId = card.id;
+    ui.sectionId = firstQ.sectionId || card.sectionId;
+    goToQuestion(firstQ.id);
+    return;
+  }
+
+  // 旧格式回退：整节卡片学完 → 进入该节题目
   if (act === 'cards-done') {
     if (ui.sectionId) engine.markCardsRead(state, ui.sectionId);
     engine.switchMode(state, 'study');

@@ -44,8 +44,64 @@ function freshLevelState(unlocked) {
     cleared: false,
     // 学习流程：每个 section 的卡片是否已学完（学完才解锁该节题目）
     cardsRead: {},
+    // 卡片级循环：逐张学过的卡片 id（section 级标记由它推导，兼容旧存档）
+    readCardIds: [],
   };
 }
+
+/* ---------------- 卡片级学习单元 ---------------- */
+
+export function cardById(course, cardId) {
+  for (const lv of course.levels) {
+    const c = lv.cards.find((x) => x.id === cardId);
+    if (c) return c;
+  }
+  return null;
+}
+
+export function sectionCards(course, levelId, sectionId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  if (!lv) return [];
+  return lv.cards.filter((c) => c.sectionId === sectionId);
+}
+
+export function firstLevelCard(course, levelId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  return lv?.cards[0] || null;
+}
+
+/** 属于某张卡片的习题（按原文顺序） */
+export function cardQuestions(course, cardId) {
+  for (const lv of course.levels) {
+    const arr = lv.questions.filter((q) => q.cardId === cardId);
+    if (arr.length) return arr;
+  }
+  return [];
+}
+
+export function markCardRead(state, cardId) {
+  const ls = state.levelStates[state.levelId];
+  if (!ls.readCardIds) ls.readCardIds = []; // 兼容旧存档
+  if (cardId && !ls.readCardIds.includes(cardId)) ls.readCardIds.push(cardId);
+  saveState(state);
+}
+
+export function isCardRead(state, cardId) {
+  const ls = state.levelStates[state.levelId];
+  return !!(ls.readCardIds && ls.readCardIds.includes(cardId));
+}
+
+/** 该节所有卡片是否都逐张学过（旧存档 readCardIds 缺失时退回 section 级标记） */
+export function sectionCardsAllRead(state, course, sectionId) {
+  const cards = sectionCards(course, state.levelId, sectionId);
+  if (!cards.length) return true;
+  const ls = state.levelStates[state.levelId];
+  if (ls.readCardIds && ls.readCardIds.length) {
+    return cards.every((c) => ls.readCardIds.includes(c.id));
+  }
+  return !!(ls.cardsRead && ls.cardsRead[sectionId]);
+}
+
 
 /** 标记某节的卡片已学完（学习流程：先看卡片才能做题） */
 export function markCardsRead(state, sectionId) {

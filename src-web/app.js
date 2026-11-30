@@ -243,13 +243,16 @@ function groupColor(colors) {
   return 'yellow';
 }
 
-/** 把当前级别拆成流程条上的大节点（阶段）与大节点内部的小节点 */
+/** 把当前章节拆成流程条上的大节点（阶段）与大节点内部的小节点 */
 function buildFlow() {
   if (!course || !state) return [];
   const lv = currentLevel();
   const chapters = engine.chapterSections(course, lv.id);
   const stages = [];
+  // 流程条只显示当前正在学的这一章；回顾已完成章节时显示被回顾的那章
+  const only = (ui.reviewChapterIdx != null) ? ui.reviewChapterIdx : engine.currentChapterIndex(state, course, lv.id);
   chapters.forEach((ch, ci) => {
+    if (ci !== only) return;
     const cards = engine.sectionCards(course, lv.id, ch.id);
     cards.forEach((card) => {
       const subs = [];

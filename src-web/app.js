@@ -573,6 +573,10 @@ function renderCardView(lv) {
       <article class="learn-card">
         <div class="learn-card-body card-rich">${rich(parts.learn) || '<span class="dim">（内容为空）</span>'}</div>
       </article>
+      <div class="card-actions">
+        ${parts.example ? '<button class="btn primary" data-act="card-example">做本卡例题</button>' : ''}
+        <button class="btn ${parts.example ? 'ghost' : 'primary'}" data-act="card-done">${parts.example ? '跳过例题，直接做题' : '学完，开始做题'}</button>
+      </div>
     </div>
   `;
 }
@@ -614,6 +618,7 @@ function renderCardsView(lv) {
           <div class="learn-card-body">${rich(c.content) || '<span class="dim">（卡片内容为空）</span>'}</div>
         </article>`).join('')}
       ${!hasCards && !sectionText ? '<div class="empty">这一节没有学习卡片。</div>' : ''}
+      <div class="card-actions"><button class="btn primary" data-act="cards-done">学完，开始做题</button></div>
     </div>
   `;
 }
@@ -1141,27 +1146,37 @@ function finishCardLearn(card) {
 }
 
 function enterChapterReviewOrComplete(chIdx) {
-  if (engine.getQueue(state, course, 'chapterReview').length) {
-    ui.stage = 'chapters'; ui.gate = 'chapterReview'; ui.view = 'gate';
-    ui.feedback = null; render(); return;
+  const qids = engine.getQueue(state, course, 'chapterReview');
+  if (qids.length) {
+    // 本章还有错题：直接进回顾，不再停在需要手点的 gate。
+    // 用户抱怨"做完一个单元没法自动进下一个"，根因就是卡在这个手点关口。
+    engine.switchMode(state, 'chapterReview');
+    ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
+    goToQuestion(qids[0]);
+    return;
   }
   completeChapterAndAdvance(chIdx);
 }
 
 function completeChapterAndAdvance(chIdx) {
   engine.markChapterDone(state, course, chIdx);
+  // 离开回顾态，避免流程条仍停留在被回顾的旧章节
+  ui.reviewMode = false; ui.reviewChapterIdx = null;
+  ui.exampleQ = null; ui.feedback = null;
   const chs = engine.chapterSections(course, state.levelId);
   const nextIdx = chIdx + 1;
   if (nextIdx < chs.length) {
     state.current.chapterIdx = nextIdx;
     engine.switchMode(state, 'study');
-    const card = engine.sectionCards(course, state.levelId, chs[nextIdx].id)[0];
+    const cards = engine.sectionCards(course, state.levelId, chs[nextIdx].id);
+    // 进入下一章第一张"未学"卡片；若都已学过则取第一张，保证一定往下走
+    const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
     if (card) { showCard(card); return; }
     state.current.qid = engine.chapterQuestions(course, state.levelId, nextIdx)[0]?.id || null;
     ui.view = 'question'; render(); return;
   }
   ui.stage = 'comprehensive'; ui.gate = 'comprehensive'; ui.view = 'gate';
-  ui.feedback = null; render();
+  render();
 }
 
 function exitReview() {
@@ -1215,7 +1230,10 @@ function goNext() {
   const mode = state.current.mode;
   const queue = engine.getQueue(state, course, mode);
   const idx = queue.indexOf(q.id);
-  const next = idx >= 0 ? queue[idx + 1] : null;
+  // 错题（wrong / grandWrong / chapterReview）做对后会被 commitAnswer 移出队列，
+  // idx 变成 -1。此时必须取剩余队列的第一题继续清错，绝不能当成"队尾"，
+  // 否则会落回下面的结束分支、重新显示这道刚做对的题（用户以为"没清掉"）。
+  const next = idx >= 0 ? (queue[idx + 1] || null) : (queue[0] || null);
   if (next) {
     if (mode === 'study') {
       const nextQ = findQuestion(course, next);
@@ -1229,11 +1247,17 @@ function goNext() {
   }
   if (mode === 'study') {
     const chIdx = engine.currentChapterIndex(state, course, state.levelId);
+    const ls = state.levelStates[state.levelId];
     if (!engine.chapterStudyComplete(state, course, state.levelId, chIdx)) {
       const ch = engine.chapterSections(course, state.levelId)[chIdx];
       const cards = engine.sectionCards(course, state.levelId, ch.id);
       const card = cards.find((c) => !engine.isCardRead(state, c.id) || !engine.isExampleDone(state, c.id));
       if (card) { showCard(card); return; }
+      // 卡片和例题都已完成、但仍有本章题没做过：回到第一道未做的题。
+      // 否则会直接结章，studiedIds 缺题导致 checkLevelClear 永远不通过。
+      const pending = engine.chapterQuestions(course, state.levelId, chIdx)
+        .find((q) => !ls.studiedIds.includes(q.id));
+      if (pending) { goToQuestion(pending.id); return; }
     }
     enterChapterReviewOrComplete(chIdx);
     return;
@@ -1258,13 +1282,19 @@ function goNext() {
     ui.feedback = null; render(); return;
   }
   if (mode === 'grandWrong') {
+    // 大检测错题本清空后（此处队列已为空）才结束；上面 next 存在时已继续清下一题
     engine.finishGrandWrongClear(state, course);
     ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
     ui.feedback = null; render(); return;
   }
-  const ls = state.levelStates[state.levelId];
-  if (ls.wrongIds.length === 0) { ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate'; }
-  else { ui.view = 'section'; }
+  if (mode === 'wrong') {
+    // 全书错题库清空，进入大检测关口
+    ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate';
+    ui.feedback = null; render(); return;
+  }
+  // 兜底：未知模式也走正常关口，绝不能落回 'section'（不是有效视图，
+  // 会按 state.current.qid 重新渲染刚做过的题，造成"错题没清掉"的假象）。
+  ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate';
   ui.feedback = null; render();
 }
 

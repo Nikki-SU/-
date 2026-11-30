@@ -39,6 +39,9 @@ function freshLevelState(unlocked) {
     studiedIds: [],
     wrongIds: [],
     chapterReviewIds: [],
+    // 章节级顺序：已完成章节（section id）与例题已做对的卡片（card id）
+    chapterDone: [],
+    exampleDone: [],
     grandDone: false,
     grandWrongCleared: false,
     cleared: false,
@@ -68,29 +71,248 @@ export function comprehensiveQuestions(course, levelId) {
 }
 
 export function isComprehensiveDone(state, course, levelId = state.levelId) {
-  const qs = comprehensiveQuestions(course, levelId);
+  const qs = consolidationQuestions(course, levelId);
   if (!qs.length) return true; // 没有综合题则此步自动满足
   const ls = state.levelStates[levelId];
   return qs.every((q) => ls.studiedIds.includes(q.id));
 }
 
-/** 各章（卡片+章末）是否全部学完——全书综合检测的前置条件 */
-export function chaptersAllDone(state, course, levelId = state.levelId) {
+/* ---------------- 章节级顺序：一章完成才解锁下一章 ---------------- */
+
+export function chapterSections(course, levelId) {
   const lv = course.levels.find((l) => l.id === levelId);
+  return lv ? lv.sections.filter((s) => s.type === 'chapter') : [];
+}
+
+export function chapterEndSections(course, levelId) {
+  const lv = course.levels.find((l) => l.id === levelId);
+  return lv ? lv.sections.filter((s) => s.type === 'chapterEnd') : [];
+}
+
+/** 第 chIdx 章（0 起）的「章 + 章末」两节 id */
+export function chapterScopeIds(course, levelId, chIdx) {
+  const ch = chapterSections(course, levelId)[chIdx];
+  if (!ch) return null;
+  const end = chapterEndSections(course, levelId)[chIdx];
+  return { chapterId: ch.id, endId: end ? end.id : null, ids: end ? [ch.id, end.id] : [ch.id] };
+}
+
+/** 第 chIdx 章的全部题（卡片题 + 章末题），按原文顺序 */
+export function chapterQuestions(course, levelId, chIdx) {
+  const scope = chapterScopeIds(course, levelId, chIdx);
+  if (!scope) return [];
+  const lv = course.levels.find((l) => l.id === levelId);
+  if (!lv) return [];
+  return lv.questions.filter((q) => scope.ids.includes(q.sectionId));
+}
+
+export function isChapterUnlocked(state, course, levelId, chIdx) {
+  if (chIdx <= 0) return true;
+  const prev = chapterSections(course, levelId)[chIdx - 1];
+  if (!prev) return false;
   const ls = state.levelStates[levelId];
-  if (!lv || !ls) return false;
-  const chapterSections = lv.sections.filter((s) =>
-    s.type === 'chapter' || (s.cardIds && s.cardIds.length) || lv.cards.some((c) => c.sectionId === s.id)
+  return !!(ls && (ls.chapterDone || []).includes(prev.id));
+}
+
+export function isChapterDone(state, course, levelId, chIdx) {
+  const ch = chapterSections(course, levelId)[chIdx];
+  if (!ch) return false;
+  const ls = state.levelStates[levelId];
+  return !!(ls && (ls.chapterDone || []).includes(ch.id));
+}
+
+/** 当前应处的章节：优先存档里记录的章节，否则取第一章未完成且已解锁的 */
+export function currentChapterIndex(state, course, levelId = state.levelId) {
+  const chs = chapterSections(course, levelId);
+  if (!chs.length) return 0;
+  const explicit = state.current && state.current.chapterIdx;
+  if (typeof explicit === 'number' && explicit >= 0 && explicit < chs.length &&
+      isChapterUnlocked(state, course, levelId, explicit) &&
+      !isChapterDone(state, course, levelId, explicit)) {
+    return explicit;
+  }
+  for (let i = 0; i < chs.length; i++) {
+    if (isChapterUnlocked(state, course, levelId, i) && !isChapterDone(state, course, levelId, i)) return i;
+  }
+  return chs.length - 1;
+}
+
+/** 进入「本章错题回顾」之前的前置条件：卡片图文/例题 + 本章全部习题都做过 */
+export function chapterStudyComplete(state, course, levelId, chIdx) {
+  const ls = state.levelStates[levelId];
+  const ch = chapterSections(course, levelId)[chIdx];
+  if (!ls || !ch) return false;
+  const cards = sectionCards(course, levelId, ch.id);
+  const cardsOk = cards.every((c) =>
+    (ls.readCardIds || []).includes(c.id) && (!hasCardExample(c) || (ls.exampleDone || []).includes(c.id))
   );
-  if (!chapterSections.length) return false;
-  return chapterSections.every((s) => {
-    const cards = lv.cards.filter((c) => c.sectionId === s.id);
-    const cardsOk = cards.length === 0 ||
-      cards.every((c) => (ls.readCardIds || []).includes(c.id)) ||
-      !!(ls.cardsRead && ls.cardsRead[s.id]);
-    const qs = lv.questions.filter((q) => q.sectionId === s.id && !isComprehensiveQuestion(q));
-    return cardsOk && qs.every((q) => ls.studiedIds.includes(q.id));
-  });
+  const qs = chapterQuestions(course, levelId, chIdx);
+  const qsOk = qs.length > 0 && qs.every((q) => ls.studiedIds.includes(q.id));
+  return cardsOk && qsOk;
+}
+
+/** 本章错题本是否清空（chapterReviewIds 中不再有属于本章的题） */
+export function chapterReviewCleared(state, course, levelId, chIdx) {
+  const scope = chapterScopeIds(course, levelId, chIdx);
+  if (!scope) return true;
+  const ls = state.levelStates[levelId];
+  if (!ls) return false;
+  const inChapter = new Set(chapterQuestions(course, levelId, chIdx).map((q) => q.id));
+  return !(ls.chapterReviewIds || []).some((id) => inChapter.has(id));
+}
+
+/** 完成一章：写入 chapterDone，并清掉本章残留的错题标记（含全书错题库） */
+export function markChapterDone(state, course, chIdx) {
+  const ch = chapterSections(course, state.levelId)[chIdx];
+  if (!ch) return;
+  const ls = state.levelStates[state.levelId];
+  if (!ls.chapterDone.includes(ch.id)) ls.chapterDone.push(ch.id);
+  const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
+  ls.chapterReviewIds = (ls.chapterReviewIds || []).filter((id) => !inChapter.has(id));
+  ls.wrongIds = (ls.wrongIds || []).filter((id) => !inChapter.has(id));
+  saveState(state);
+}
+
+/** 各章（卡片+例题+习题+章末+本章错题）是否全部完成 */
+export function chaptersAllDone(state, course, levelId = state.levelId) {
+  const chs = chapterSections(course, levelId);
+  if (!chs.length) return false;
+  const ls = state.levelStates[levelId];
+  if (!ls) return false;
+  if ((ls.chapterDone || []).length) {
+    return chs.every((ch) => ls.chapterDone.includes(ch.id));
+  }
+  // 兼容旧存档：没有 chapterDone 字段时，按旧的卡片/题目进度推导
+  return chs.every((ch, i) =>
+    chapterStudyComplete(state, course, levelId, i) && chapterReviewCleared(state, course, levelId, i)
+  );
+}
+
+/** 全书综合（期中→期末）之外的补漏题，并入综合总习题环节 */
+export function consolidationQuestions(course, levelId) {
+  const comps = comprehensiveQuestions(course, levelId);
+  const lv = course.levels.find((l) => l.id === levelId);
+  if (!lv) return comps;
+  const extra = lv.questions.filter((q) => q.sectionType === 'other');
+  return [...comps, ...extra];
+}
+
+/* ---------------- 卡片例题：把讲解例题变成可作答的题 ---------------- */
+
+export function hasCardExample(card) {
+  return !!card && String(card.content || '').includes('**讲解例题：');
+}
+
+/** 从讲解文字里推导例题答案：优先显式“故选X/X对/全对”，否则排除被否定的选项 */
+function deriveExampleAnswer(explanation, labels) {
+  const text = String(explanation || '');
+  const all = labels.join('');
+  const collect = (s) => {
+    const out = [];
+    for (const ch of String(s || '')) if (labels.includes(ch) && !out.includes(ch)) out.push(ch);
+    return out;
+  };
+  // 1) 显式正向结论
+  const mSelect = text.match(/故选\s*([A-F](?:\s*[、,，和及与]?\s*[A-F])*)/);
+  if (mSelect) { const r = collect(mSelect[1]); if (r.length) return r.join(''); }
+  if (/(?:四项|全部|以上)?\s*全对/.test(text)) return all;
+  const mRight = text.match(/([A-F](?:\s*[、,，和及与]?\s*[A-F])*)\s*(?:都)?\s*对(?=[；;。、，,])/);
+  if (mRight) { const r = collect(mRight[1]); if (r.length) return r.join(''); }
+  const mBest = text.match(/([A-F])\s*的表述?最准确/);
+  if (mBest) return mBest[1];
+  const mIs = text.match(/所以\s*([A-F])\s*是/);
+  if (mIs) return mIs[1];
+
+  // 2) 排除法：讲解中被明确否定的选项，剩下的是正确项
+  const neg = new Set();
+  for (const L of labels) {
+    const re = new RegExp(
+      '(?:不选|排除)\\s*' + L +
+      '|' + L + '[^。；;]{0,60}?(?:错误|不对|不符|不包括|并非|不是|被推翻|相悖|绝对化|方向相反|相反|妨碍|不携带|不参与|未列为|无模板|不算|不能|都不符|不催化)' +
+      '|' + L + '[^。；;]{0,40}?是[^。；;]{0,24}?(?:阶段|条件|场所|途径)',
+      'i'
+    );
+    if (re.test(text)) neg.add(L);
+  }
+  const rest = labels.filter((L) => !neg.has(L));
+  return rest.length ? rest.join('') : all;
+}
+
+/** 把卡片里的「**讲解例题：题干** + 讲解」解析成一道可作答的题 */
+export function parseCardExample(card) {
+  if (!hasCardExample(card)) return null;
+  const content = String(card.content || '');
+  const marker = '**讲解例题：';
+  const start = content.indexOf(marker) + marker.length;
+  const end = content.indexOf('**', start);
+  if (end < 0) return null;
+  const stemBlock = content.slice(start, end).trim();
+  const rest = content.slice(end + 2);
+  const exIdx = rest.indexOf('讲解：');
+  const optBlock = exIdx >= 0 ? rest.slice(0, exIdx) : rest;
+  const explanation = (exIdx >= 0 ? rest.slice(exIdx + 3) : '').trim();
+  const options = [];
+  const stemLines = [];
+  for (const line of optBlock.split('\n').map((s) => s.trim()).filter(Boolean)) {
+    const m = line.match(/^([A-F])[.．、)）]\s*(.*)$/);
+    if (m) options.push({ label: m[1], text: m[2].trim() });
+    else stemLines.push(line);
+  }
+  const stem = [stemBlock, ...stemLines].filter(Boolean).join('\n').trim();
+  return {
+    id: `${card.id}-example`,
+    isExample: true,
+    cardId: card.id,
+    levelId: card.levelId,
+    sectionId: card.sectionId,
+    type: options.length ? 'choice' : 'short',
+    subtype: options.length > 1 ? 'multi' : 'single',
+    typeName: options.length > 1 ? '例题·不定项' : (options.length ? '例题·单选' : '例题·简答'),
+    content: stem,
+    options,
+    answer: deriveExampleAnswer(explanation, options.map((o) => o.label)),
+    criteria: explanation,
+    explanation,
+    number: 0,
+  };
+}
+
+export function isExampleDone(state, cardId) {
+  const ls = state.levelStates[state.levelId];
+  return !!(ls && (ls.exampleDone || []).includes(cardId));
+}
+
+export function markExampleDone(state, cardId) {
+  const ls = state.levelStates[state.levelId];
+  if (!ls.exampleDone) ls.exampleDone = [];
+  if (cardId && !ls.exampleDone.includes(cardId)) ls.exampleDone.push(cardId);
+  saveState(state);
+}
+
+/** 例题作答落库：不污染 studiedIds / wrongIds，只记例题完成状态 */
+export function commitExampleAnswer(state, cardId, answer, evaluation) {
+  const qid = `${cardId}-example`;
+  const prev = state.attempts[qid] || { count: 0, history: [] };
+  const count = prev.count + 1;
+  const correct = evaluation.correct === true;
+  state.attempts[qid] = {
+    count,
+    lastCorrect: correct,
+    lastScore: evaluation.score ?? 0,
+    history: [...(prev.history || []), { correct, score: evaluation.score ?? 0, at: Date.now() }].slice(-20),
+  };
+  if (correct) markExampleDone(state, cardId);
+  saveState(state);
+  return {
+    correct,
+    score: evaluation.score ?? 0,
+    feedback: evaluation.feedback || '',
+    points: evaluation.points || [],
+    error: evaluation.error || null,
+    isFirst: count === 1,
+    showExplanation: count === 1 || !correct,
+    retryInPlace: !correct,
+  };
 }
 
 export function markComprehensiveDone(state) {
@@ -187,7 +409,7 @@ export function createInitialState(course, courseKey = '') {
     levelId: course.levels[0]?.id || 'primary',
     levelStates,
     attempts: {},
-    current: { mode: 'study', qid: null, index: 0 },
+    current: { mode: 'study', qid: null, index: 0, chapterIdx: 0 },
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -218,6 +440,25 @@ export function loadState(course, courseKey = '', saved = null) {
       levelStates: mergedLevelStates,
       attempts: saved.attempts || {},
     };
+    // 迁移旧存档：此前例题不可作答、章节不分级；按已学卡片/已做题目回填新字段，
+    // 避免老用户被新流程卡死。新存档原样保留。
+    for (const lv of course.levels) {
+      const ls = merged.levelStates[lv.id];
+      const old = saved.levelStates?.[lv.id] || {};
+      if (!old.exampleDone) {
+        ls.exampleDone = lv.cards
+          .filter((c) => hasCardExample(c) && (ls.readCardIds || []).includes(c.id))
+          .map((c) => c.id);
+      }
+      if (!old.chapterDone) {
+        ls.chapterDone = chapterSections(course, lv.id).filter((ch, i) => {
+          const cards = sectionCards(course, lv.id, ch.id);
+          const cardsOk = cards.every((c) => (ls.readCardIds || []).includes(c.id));
+          const qs = chapterQuestions(course, lv.id, i);
+          return cardsOk && qs.length > 0 && qs.every((q) => ls.studiedIds.includes(q.id));
+        }).map((ch) => ch.id);
+      }
+    }
     if (!course.levels.some((l) => l.id === merged.levelId)) merged.levelId = course.levels[0].id;
     merged.courseKey = courseKey; // 以当前课程为准，避免存档里的旧值串课
     return merged;
@@ -258,12 +499,24 @@ export function levelQuestions(course, levelId) {
 
 export function getQueue(state, course, mode = state.current.mode) {
   const qs = levelQuestions(course, state.levelId);
-  // 章节学习队列不含综合题：综合题属于独立的「全书综合检测」环节
-  if (mode === 'study') return qs.filter((q) => !isComprehensiveQuestion(q)).map((q) => q.id);
-  // 全书综合检测：先期中、后期末
-  if (mode === 'comprehensive') return comprehensiveQuestions(course, state.levelId).map((q) => q.id);
-  if (mode === 'grand') return qs.map((q) => q.id);
   const ls = state.levelStates[state.levelId];
+  // 章节学习：只做「当前章」的卡片题 + 章末题，做完才解锁下一章
+  if (mode === 'study') {
+    const chIdx = currentChapterIndex(state, course, state.levelId);
+    return chapterQuestions(course, state.levelId, chIdx).map((q) => q.id);
+  }
+  // 本章错题回顾：只重做属于当前章的错题
+  if (mode === 'chapterReview') {
+    const chIdx = currentChapterIndex(state, course, state.levelId);
+    const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
+    return (ls?.chapterReviewIds || []).filter((id) => inChapter.has(id));
+  }
+  // 全书综合总习题：期中 → 期末 → 全书补漏
+  if (mode === 'comprehensive') return consolidationQuestions(course, state.levelId).map((q) => q.id);
+  // 大检测：全书所有题重过一遍
+  if (mode === 'grand') return qs.map((q) => q.id);
+  // 大检测错题本 / 全书错题本：当前积累的错题
+  if (mode === 'grandWrong' || mode === 'wrong') return [...(ls?.wrongIds || [])];
   return [...(ls?.wrongIds || [])];
 }
 
@@ -277,13 +530,14 @@ export function canAccessLevel(state, course, levelId) {
 export function switchLevel(state, course, levelId) {
   if (!canAccessLevel(state, course, levelId)) return false;
   state.levelId = levelId;
-  state.current = { mode: 'study', qid: null, index: 0 };
+  state.current = { mode: 'study', qid: null, index: 0, chapterIdx: 0 };
   saveState(state);
   return true;
 }
 
 export function switchMode(state, mode) {
-  state.current = { mode, qid: null, index: 0 };
+  const chapterIdx = state.current && typeof state.current.chapterIdx === 'number' ? state.current.chapterIdx : 0;
+  state.current = { mode, qid: null, index: 0, chapterIdx };
   saveState(state);
 }
 
@@ -310,7 +564,8 @@ export function markGrandStarted(state) {
   const ls = state.levelStates[state.levelId];
   ls.grandDone = false;
   ls.grandWrongCleared = false;
-  state.current = { mode: 'grand', qid: null, index: 0 };
+  const chapterIdx = state.current && typeof state.current.chapterIdx === 'number' ? state.current.chapterIdx : 0;
+  state.current = { mode: 'grand', qid: null, index: 0, chapterIdx };
   saveState(state);
 }
 
@@ -462,16 +717,36 @@ ${answer || ''}`;
  * 应用一次作答结果。
  * 规则要点：
  * - 第一次作答：无论对错都弹解析；之后做对不弹、做错弹并原地重做。
- * - 错题库里的题做对才移出（仅在 wrong / grand 模式），题号始终不变。
- * - 普通模式做对不移出错题库，留待集中清空；章节末再重做一遍。
+ * - study：做错记入本章错题回顾（chapterReviewIds）与全书错题库；
+ * - chapterReview / grandWrong / wrong / grand：做对才从全书错题库移出，题号不变；
+ * - review=true（回顾已完成章节）：只判分展示，不改任何进度/错题。
  */
-export function commitAnswer(state, course, qid, answer, evaluation) {
+export function commitAnswer(state, course, qid, answer, evaluation, review = false) {
   const q = findQuestion(course, qid);
+  if (!q) return null;
   const ls = state.levelStates[q.levelId];
   const prev = state.attempts[qid] || { count: 0, history: [] };
   const count = prev.count + 1;
   const isFirst = count === 1;
   const correct = evaluation.correct === true;
+  const mode = state.current.mode;
+
+  if (review) {
+    // 回顾模式：绝不写 studiedIds / wrongIds / chapterReviewIds，不触发过关
+    return {
+      correct,
+      score: evaluation.score ?? 0,
+      feedback: evaluation.feedback || '',
+      points: evaluation.points || [],
+      error: evaluation.error || null,
+      isFirst,
+      showExplanation: isFirst || !correct,
+      retryInPlace: !correct,
+      removedFromWrong: false,
+      clearedNow: false,
+      wrongCount: ls.wrongIds.length,
+    };
+  }
 
   const wasWrong = ls.wrongIds.includes(qid);
   let removedFromWrong = false;
@@ -486,11 +761,12 @@ export function commitAnswer(state, course, qid, answer, evaluation) {
 
   if (!ls.studiedIds.includes(qid)) ls.studiedIds.push(qid);
 
-  const inWrongMode = state.current.mode === 'wrong' || state.current.mode === 'grand';
+  // 这些模式下做对才把题从全书错题库移出
+  const inWrongMode = ['wrong', 'grand', 'grandWrong', 'chapterReview'].includes(mode);
 
   if (!correct) {
     if (!ls.wrongIds.includes(qid)) ls.wrongIds.push(qid);
-    if (state.current.mode === 'study' && !ls.chapterReviewIds.includes(qid)) {
+    if ((mode === 'study' || mode === 'chapterReview') && !ls.chapterReviewIds.includes(qid)) {
       ls.chapterReviewIds.push(qid);
     }
   } else {
@@ -499,7 +775,8 @@ export function commitAnswer(state, course, qid, answer, evaluation) {
       removedFromWrong = true;
       clearedNow = ls.wrongIds.length === 0;
     }
-    if (state.current.mode === 'study') {
+    // study 模式做对不移除本章错题标记：错过的题要到「本章错题回顾」关做对才移出
+    if (mode === 'chapterReview') {
       ls.chapterReviewIds = ls.chapterReviewIds.filter((x) => x !== qid);
     }
   }
@@ -525,21 +802,39 @@ export function commitAnswer(state, course, qid, answer, evaluation) {
   return result;
 }
 
-/** 大检测队列走完时调用：判定大检测是否完成、错题是否清空 */
-export function finishGrandCheck(state, course) {
+/** 大检测题全部过完：只标记「作答完成」，错题本要单独清空 */
+export function markGrandQueueDone(state, course) {
   const ls = state.levelStates[state.levelId];
   const all = levelQuestions(course, state.levelId).map((q) => q.id);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
-  const wrongCleared = ls.wrongIds.length === 0;
-  const chapters = chaptersAllDone(state, course);
-  const comprehensive = isComprehensiveDone(state, course);
-  if (allDone && wrongCleared && chapters && comprehensive) {
+  if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) {
     ls.grandDone = true;
+  }
+  saveState(state);
+  return { allDone, grandDone: ls.grandDone };
+}
+
+/** 大检测错题本清空后才算真正通关本级 */
+export function finishGrandWrongClear(state, course) {
+  const ls = state.levelStates[state.levelId];
+  if (ls.wrongIds.length === 0 && ls.grandDone) {
     ls.grandWrongCleared = true;
     ls.comprehensiveDone = true;
   }
   saveState(state);
-  return { allDone, wrongCleared, chapters, comprehensive, grandDone: ls.grandDone };
+  checkLevelClear(state, course);
+  return { grandWrongCleared: ls.grandWrongCleared, wrongCount: ls.wrongIds.length };
+}
+
+/** 兼容旧调用：大检测结束入口 */
+export function finishGrandCheck(state, course) {
+  const ls = state.levelStates[state.levelId];
+  const all = levelQuestions(course, state.levelId).map((q) => q.id);
+  const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
+  if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) ls.grandDone = true;
+  if (ls.wrongIds.length === 0 && ls.grandDone) ls.grandWrongCleared = true;
+  saveState(state);
+  return { allDone, wrongCleared: ls.wrongIds.length === 0, grandDone: ls.grandDone };
 }
 
 export function checkLevelClear(state, course, levelId = state.levelId) {

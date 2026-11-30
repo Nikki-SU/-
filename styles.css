@@ -371,6 +371,7 @@ button { cursor: pointer; }
   position: fixed; inset: 0; z-index: 100;
   background: rgba(20, 22, 45, .42); backdrop-filter: blur(3px);
   display: grid; place-items: center; padding: 20px;
+  cursor: pointer;
   animation: fade .2s ease both;
 }
 .feedback-card {
@@ -455,7 +456,13 @@ button { cursor: pointer; }
   display: block; width: 100%; margin-top: 6px; border: 1.5px solid var(--line);
   border-radius: 10px; padding: 11px 13px; font-size: 14px; outline: none;
 }
-.modal input:focus { border-color: var(--primary); }
+.modal input:focus, .modal select:focus { border-color: var(--primary); }
+.modal select {
+  display: block; width: 100%; margin-top: 6px; border: 1.5px solid var(--line);
+  border-radius: 10px; padding: 11px 13px; font-size: 14px; outline: none;
+  background: #fff; color: var(--ink-2);
+}
+.settings-hint { font-size: 12px; color: var(--dim); margin: -4px 0 14px; }
 .file-label { border: 1.5px dashed var(--primary); border-radius: 12px; padding: 18px; text-align: center; color: var(--primary); }
 .file-label input { display: block; width: 100%; margin-top: 10px; font-size: 12px; }
 .modal-actions { display: flex; justify-content: space-between; gap: 10px; }

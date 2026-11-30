@@ -717,7 +717,7 @@ function renderAnswerArea(q, attempt, opts = {}) {
   `;
 }
 
-/** 反馈浮层：点卡片任意处前进（做错则原地重做），不再单独放"继续"按钮 */
+/** 反馈浮层：点遮罩任意处前进（做错则原地重做），不再单独放"继续"按钮 */
 function renderFeedback(q) {
   const f = ui.feedback;
   const correct = f.correct;
@@ -743,8 +743,8 @@ function renderFeedback(q) {
     : '';
   const nextAct = f.retryInPlace ? 'retry-same' : 'next-after-explain';
   return `
-    <div class="overlay" data-act="overlay-noop">
-      <div class="feedback-card ${correct ? 'good' : (partial ? 'partial' : 'bad')}" data-act="${nextAct}">
+    <div class="overlay" data-act="${nextAct}">
+      <div class="feedback-card ${correct ? 'good' : (partial ? 'partial' : 'bad')}">
         <div class="fb-head">${head}</div>
         ${f.removedFromWrong ? `<div class="fb-clear">清掉 1 道 · 错题库还剩 ${f.wrongCount} 道</div>` : ''}
         ${answerHtml}
@@ -831,8 +831,27 @@ function renderGrandDone(lv) {
   `;
 }
 
+/* AI 判题厂商预设：仅含公开接口地址与模型名，不含任何密钥 */
+const AI_PROVIDERS = [
+  { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { id: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'qwen', name: '通义千问 / 阿里云百炼', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { id: 'glm', name: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+  { id: 'kimi', name: 'Kimi / 月之暗面', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  { id: 'custom', name: '自定义', base: '', model: '' },
+];
+
+/** 回显厂商：优先用已存 provider，否则按 API 地址匹配预设 */
+function detectProvider(s) {
+  if (s.provider && AI_PROVIDERS.some((p) => p.id === s.provider)) return s.provider;
+  const base = String(s.apiBase || '').replace(/\/$/, '');
+  const hit = AI_PROVIDERS.find((p) => p.base && p.base === base);
+  return hit ? hit.id : 'custom';
+}
+
 function renderSettings() {
   const s = (state && state.settings) || pendingSettings || engine.DEFAULT_SETTINGS;
+  const provider = detectProvider(s);
   const levelButtons = LEVELS.map((l) => {
     const locked = state ? !engine.canAccessLevel(state, course, l.id) : (l.id !== 'primary');
     return `<button class="btn ghost sm" data-act="switch-level" data-level="${l.id}" ${locked ? 'disabled' : ''}>${l.name}${state && state.levelId === l.id ? ' · 当前' : ''}</button>`;
@@ -847,6 +866,8 @@ function renderSettings() {
         </div>
         <div class="settings-block">
           <div class="settings-label">AI 判题（填空 / 问答 / 名词解释）</div>
+          <label>厂商预设<select id="set-provider">${AI_PROVIDERS.map((p) => `<option value="${p.id}" ${p.id === provider ? 'selected' : ''}>${p.name}</option>`).join('')}</select></label>
+          <div class="settings-hint">兼容 OpenAI 格式接口</div>
           <label>API Key<input id="set-key" type="password" value="${escapeHtml(s.apiKey)}" placeholder="sk-..."></label>
           <label>API 地址<input id="set-base" value="${escapeHtml(s.apiBase)}" placeholder="https://api.openai.com/v1"></label>
           <label>模型<input id="set-model" value="${escapeHtml(s.model)}" placeholder="gpt-4o-mini"></label>
@@ -1349,6 +1370,7 @@ root.addEventListener('click', (e) => {
 
   if (act === 'save-settings') {
     const values = {
+      provider: document.getElementById('set-provider')?.value || 'custom',
       apiKey: document.getElementById('set-key').value.trim(),
       apiBase: document.getElementById('set-base').value.trim() || 'https://api.openai.com/v1',
       model: document.getElementById('set-model').value.trim() || 'gpt-4o-mini',
@@ -1679,6 +1701,17 @@ window.addEventListener('keydown', (e) => {
 });
 
 root.addEventListener('change', (e) => {
+  if (e.target.id === 'set-provider') {
+    const p = AI_PROVIDERS.find((x) => x.id === e.target.value);
+    // 自定义保留用户手填内容，不覆盖
+    if (p && p.id !== 'custom') {
+      const baseEl = document.getElementById('set-base');
+      const modelEl = document.getElementById('set-model');
+      if (baseEl) baseEl.value = p.base;
+      if (modelEl) modelEl.value = p.model;
+    }
+    return;
+  }
   if (e.target.matches('.course-select')) {
     const key = e.target.value;
     if (!key || key === courseKey) return;

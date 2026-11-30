@@ -15,6 +15,50 @@ let state = null;
 let courseKey = '';       // 当前课程标识（= 磁盘上的文件名前缀）
 let courses = [];         // 数据目录里的全部课程
 let pendingSettings = null;
+
+/* ---------------- 全局设置：API Key 等独立于课程持久化 ---------------- */
+
+/** 从 localStorage 读回全局设置到内存副本（启动 / 加载课程时调用）。 */
+function loadGlobalSettings() {
+  const g = store.readGlobalSettings();
+  if (g) pendingSettings = { ...(pendingSettings || {}), ...g };
+  return pendingSettings;
+}
+
+/** 旧存档迁移：全局还没有 Key 时，把该课程 state.settings 里的 Key 提升为全局设置。 */
+function migrateSettingsFromState(saved) {
+  const s = saved && saved.settings;
+  if (!s || !s.apiKey) return;
+  const g = store.readGlobalSettings();
+  if (g && g.apiKey) return; // 全局已有 Key，始终以全局为准
+  const migrated = {
+    apiKey: s.apiKey,
+    apiBase: (g && g.apiBase) || s.apiBase || engine.DEFAULT_SETTINGS.apiBase,
+    model: (g && g.model) || s.model || engine.DEFAULT_SETTINGS.model,
+  };
+  const provider = (g && g.provider) || s.provider;
+  if (provider) migrated.provider = provider;
+  store.writeGlobalSettings(migrated);
+  pendingSettings = { ...(pendingSettings || {}), ...migrated };
+}
+
+/** 把全局设置注入当前课程 state，保证换课程后判卷仍用同一份 Key。 */
+function injectGlobalSettings() {
+  loadGlobalSettings();
+  if (!state || !pendingSettings) return;
+  state.settings = { ...(state.settings || {}), ...pendingSettings };
+}
+
+/** 实际生效的设置：全局 > 当前课程 state > 默认值。 */
+function effectiveSettings() {
+  return {
+    ...engine.DEFAULT_SETTINGS,
+    ...(state ? state.settings : {}),
+    ...(pendingSettings || {}),
+    ...(store.readGlobalSettings() || {}),
+  };
+}
+
 const ui = {
   view: 'question', // question | example | card | cards | gate | levelcleared | granddone | wrongEmpty
   sectionId: null,
@@ -129,6 +173,7 @@ async function openCourse(key) {
   const md = await store.readCourse(key);
   if (!md) throw new Error('课程文件不存在或为空');
   const saved = await store.readProgress(key);
+  migrateSettingsFromState(saved);
   loadMarkdown(md, key, saved);
   await store.setLastCourse(key);
 }
@@ -182,11 +227,7 @@ function loadMarkdown(md, key, saved) {
   courseKey = key;
   course = parseCourse(md);
   state = engine.loadState(course, courseKey, saved || null);
-  if (pendingSettings) {
-    state.settings = { ...state.settings, ...pendingSettings };
-    pendingSettings = null;
-    engine.saveState(state);
-  }
+  injectGlobalSettings();
   ui.view = 'card';
   ui.stage = 'chapters'; ui.entry = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
   ui.exampleQ = null; ui.reviewMode = false; ui.reviewChapterIdx = null;
@@ -862,7 +903,7 @@ function modelOptions(providerId, currentModel) {
 }
 
 function renderSettings() {
-  const s = (state && state.settings) || pendingSettings || engine.DEFAULT_SETTINGS;
+  const s = effectiveSettings();
   const provider = detectProvider(s);
   const levelButtons = LEVELS.map((l) => {
     const locked = state ? !engine.canAccessLevel(state, course, l.id) : (l.id !== 'primary');
@@ -1253,7 +1294,7 @@ async function submitAnswer(manual = false) {
 
   ui.judging = true;
   render();
-  const evaluation = await engine.evaluateAnswer(q, answer, state.settings);
+  const evaluation = await engine.evaluateAnswer(q, answer, effectiveSettings());
   ui.judging = false;
 
   // 没配 AI Key 的主观题：不提交、不判错、保留答案，提示去设置（选择题不依赖 AI）
@@ -1303,6 +1344,8 @@ async function submitAnswer(manual = false) {
 function resetProgress() {
   if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
   state = engine.resetProgress(course, courseKey);
+  injectGlobalSettings(); // 重置只清进度，不清全局 Key
+  engine.saveState(state);
   ui.feedback = null;
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.exampleQ = null;
   ui.entry = 'chapters'; ui.chapterExpanded = false;
@@ -1400,8 +1443,10 @@ root.addEventListener('click', (e) => {
       apiBase: document.getElementById('set-base').value.trim() || 'https://api.openai.com/v1',
       model: document.getElementById('set-model').value.trim() || pickedModel || engine.DEFAULT_SETTINGS.model,
     };
-    if (state) engine.saveSettings(state, values);
-    else pendingSettings = values;
+    // 设置是全局的：欢迎页（无课程）也必须先写 localStorage，刷新 / 换课程都还在
+    store.writeGlobalSettings(values);
+    pendingSettings = { ...(pendingSettings || {}), ...values };
+    if (state) engine.saveSettings(state, values); // 课程内同步，保持旧存档一致
     if (values.apiKey) ui.noKeyNotice = false;
     ui.settingsOpen = false;
     render();
@@ -1786,6 +1831,7 @@ function safeRender() {
 
 (async function boot() {
   await store.init();
+  loadGlobalSettings(); // 渲染欢迎页前恢复 Key，无课程时设置弹窗也能回显
   courses = await store.listCourses();
   if (!store.isFsSupported() || store.hasDirectory()) {
     const last = await store.getLastCourse();

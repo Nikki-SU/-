@@ -274,6 +274,10 @@ export function parseCardExample(card) {
     else stemLines.push(line);
   }
   const stem = [stemBlock, ...stemLines].filter(Boolean).join('\n').trim();
+  const answer = deriveExampleAnswer(explanation, options.map((o) => o.label));
+  // 单选/多选取决于推导出的答案字母数，不是选项个数：四个选项但答案只有一个字母仍是单选
+  const answerLetters = String(answer).split('').filter((c) => /[A-F]/.test(c));
+  const subtype = options.length ? (answerLetters.length > 1 ? 'multi' : 'single') : null;
   return {
     id: `${card.id}-example`,
     isExample: true,
@@ -281,11 +285,11 @@ export function parseCardExample(card) {
     levelId: card.levelId,
     sectionId: card.sectionId,
     type: options.length ? 'choice' : 'short',
-    subtype: options.length > 1 ? 'multi' : 'single',
-    typeName: options.length > 1 ? '例题·不定项' : (options.length ? '例题·单选' : '例题·简答'),
+    subtype,
+    typeName: !options.length ? '例题·简答' : (subtype === 'multi' ? '例题·不定项' : '例题·单选'),
     content: stem,
     options,
-    answer: deriveExampleAnswer(explanation, options.map((o) => o.label)),
+    answer,
     criteria: explanation,
     explanation,
     number: 0,

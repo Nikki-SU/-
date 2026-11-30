@@ -24,6 +24,9 @@ const LS_COURSES = 'xuexi-system-courses';
 const LS_MD_PREFIX = 'xuexi-system-course-md:';
 const LS_STATE_PREFIX = 'xuexi-system-state-v1:';
 const LS_LAST_COURSE = 'xuexi-system-last-course';
+// 全局设置（AI Key / 接口 / 模型）不属于任何课程，单独存 localStorage 固定 key，
+// 与存储模式无关；切换课程、刷新页面、从浏览器存储切到磁盘目录都不会丢。
+const LS_GLOBAL_SETTINGS = 'xuexi-system-global-settings';
 const LEGACY_MD = 'xuexi-system-course-md';
 const LEGACY_STATE = 'xuexi-system-state-v1';
 
@@ -77,6 +80,28 @@ function lsSet(k, v) {
 }
 function lsDel(k) {
   try { if (typeof localStorage !== 'undefined') localStorage.removeItem(k); } catch { /* 忽略 */ }
+}
+
+/* ---------------- 全局设置（与课程无关，始终存浏览器本地） ---------------- */
+
+/** 读取全局设置；无存档或格式异常时返回 null。 */
+export function readGlobalSettings() {
+  const raw = lsGet(LS_GLOBAL_SETTINGS);
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+  } catch { return null; }
+}
+
+/** 写入全局设置。只保留已知字段，绝不写进课程 md / 进度文件。 */
+export function writeGlobalSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
+  const clean = {};
+  for (const k of ['apiKey', 'apiBase', 'model', 'provider']) {
+    if (k in settings) clean[k] = settings[k];
+  }
+  return lsSet(LS_GLOBAL_SETTINGS, JSON.stringify(clean));
 }
 
 function lsCourses() {

@@ -530,6 +530,13 @@ button { cursor: pointer; }
 .course-manage-open { flex: 1; text-align: left; border: 0; background: transparent; color: var(--ink); font-size: 14px; font-weight: 600; }
 
 /* ---------------- 提示 ---------------- */
+.no-key-notice {
+  display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+  max-width: 720px; margin: 0 auto 16px; padding: 10px 14px;
+  border: 1px solid #f0b4b4; border-radius: 12px; background: #fff1f1; color: #a32626;
+  font-size: 13px; line-height: 1.5;
+}
+.no-key-notice .btn { flex: none; }
 .toast {
   position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
   z-index: 400; background: var(--ink); color: #fff;

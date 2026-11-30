@@ -27,6 +27,7 @@ const ui = {
   reviewMode: false,
   reviewChapterIdx: null,
   feedback: null,
+  noKeyNotice: false,
   answerDraft: '',
   selected: [],
   multiTimer: null,
@@ -330,6 +331,7 @@ function render() {
   root.innerHTML = `
     ${renderHeader(lv)}
     ${store.getWarning() ? `<div class="storage-notice slim">⚠ ${escapeHtml(store.getWarning())}</div>` : ''}
+    ${ui.noKeyNotice ? `<div class="no-key-notice" role="alert"><b>未配置 AI，无法判分</b><span>· 请在设置中填写 API Key</span><button class="btn ghost sm" data-act="open-settings">去设置</button></div>` : ''}
     <div class="layout">
       ${renderSidebar(lv, pct, done, total)}
       <main class="main">
@@ -682,7 +684,7 @@ function renderAnswerArea(q, attempt, opts = {}) {
   };
   const hint = state.settings.apiKey
     ? '按采分点判分，判满分才算正确'
-    : '未配置 AI Key，无法判分 · 请在「设置」中填写';
+    : '未配置 AI，无法判分 · 请在设置中填写 API Key';
   const blankCount = fillBlankCount(q);
   if (blankCount >= 2) {
     const parts = draftParts(ui.answerDraft, blankCount);
@@ -712,7 +714,7 @@ function renderAnswerArea(q, attempt, opts = {}) {
       <button class="btn primary" data-act="submit-answer" ${ui.judging ? 'disabled' : ''}>
         ${ui.judging ? '<span class="spinner"></span> 判分中…' : '提交判分'}
       </button>
-      <div class="dim tiny">${state.settings.apiKey ? '按采分点判分，判满分才算正确' : '未配置 AI Key，无法判分 · 请在「设置」中填写'}</div>
+      <div class="dim tiny">${state.settings.apiKey ? '按采分点判分，判满分才算正确' : '未配置 AI，无法判分 · 请在设置中填写 API Key'}</div>
     </div>
   `;
 }
@@ -831,22 +833,32 @@ function renderGrandDone(lv) {
   `;
 }
 
-/* AI 判题厂商预设：仅含公开接口地址与模型名，不含任何密钥 */
+/* AI 判题厂商预设：仅含公开接口地址与当前可用模型名，不含任何密钥 */
 const AI_PROVIDERS = [
-  { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { id: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { id: 'qwen', name: '通义千问 / 阿里云百炼', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { id: 'glm', name: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
-  { id: 'kimi', name: 'Kimi / 月之暗面', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-  { id: 'custom', name: '自定义', base: '', model: '' },
+  { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', models: ['gpt-4o-mini'] },
+  { id: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+  { id: 'qwen', name: '通义千问 / 阿里云百炼', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen4-max', 'qwen3.8-flash', 'qwen3.8-max'] },
+  { id: 'glm', name: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', models: ['glm-5.3-flash', 'glm-4.7', 'glm-5.3'] },
+  { id: 'kimi', name: 'Kimi / 月之暗面', base: 'https://api.moonshot.cn/v1', models: ['kimi-k3', 'kimi-k2.6'] },
+  { id: 'custom', name: '自定义', base: '', models: [] },
 ];
+const CUSTOM_MODEL = '__custom__';
 
 /** 回显厂商：优先用已存 provider，否则按 API 地址匹配预设 */
 function detectProvider(s) {
   if (s.provider && AI_PROVIDERS.some((p) => p.id === s.provider)) return s.provider;
   const base = String(s.apiBase || '').replace(/\/$/, '');
-  const hit = AI_PROVIDERS.find((p) => p.base && p.base === base);
+  const hit = AI_PROVIDERS.find((p) => p.base && p.base.replace(/\/$/, '') === base);
   return hit ? hit.id : 'custom';
+}
+
+/** 模型下拉：该厂商真实模型 + 「自定义」，当前模型不在列表里时自动选中自定义 */
+function modelOptions(providerId, currentModel) {
+  const p = AI_PROVIDERS.find((x) => x.id === providerId) || AI_PROVIDERS[0];
+  const models = p.models || [];
+  const inList = models.includes(currentModel);
+  return models.map((m) => `<option value="${escapeHtml(m)}" ${m === currentModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')
+    + `<option value="${CUSTOM_MODEL}" ${inList ? '' : 'selected'}>自定义</option>`;
 }
 
 function renderSettings() {
@@ -870,7 +882,8 @@ function renderSettings() {
           <div class="settings-hint">兼容 OpenAI 格式接口</div>
           <label>API Key<input id="set-key" type="password" value="${escapeHtml(s.apiKey)}" placeholder="sk-..."></label>
           <label>API 地址<input id="set-base" value="${escapeHtml(s.apiBase)}" placeholder="https://api.openai.com/v1"></label>
-          <label>模型<input id="set-model" value="${escapeHtml(s.model)}" placeholder="gpt-4o-mini"></label>
+          <label>模型<select id="set-model-pick">${modelOptions(provider, s.model)}</select></label>
+          <label>模型名称（可手填）<input id="set-model" value="${escapeHtml(s.model)}" placeholder="模型名称"></label>
         </div>
         <div class="settings-block">
           <button class="btn ghost sm" data-act="reset-progress">重置本课程进度</button>
@@ -953,6 +966,7 @@ function reviewQueue() {
 function goToQuestion(id) {
   clearTimers();
   ui.feedback = null;
+  ui.noKeyNotice = false;
   ui.answerDraft = '';
   ui.selected = [];
   ui.judging = false;
@@ -971,6 +985,7 @@ function showSub(sub, stageId) {
   if (!sub) return;
   clearTimers();
   ui.feedback = null;
+  ui.noKeyNotice = false;
   ui.answerDraft = '';
   ui.selected = [];
   ui.judging = false;
@@ -1241,6 +1256,14 @@ async function submitAnswer(manual = false) {
   const evaluation = await engine.evaluateAnswer(q, answer, state.settings);
   ui.judging = false;
 
+  // 没配 AI Key 的主观题：不提交、不判错、保留答案，提示去设置（选择题不依赖 AI）
+  if (evaluation.error === 'NO_API_KEY' && q.type !== 'choice') {
+    ui.noKeyNotice = true;
+    render();
+    return;
+  }
+  ui.noKeyNotice = false;
+
   const isExample = ui.view === 'example';
   let result;
   if (isExample) {
@@ -1369,14 +1392,17 @@ root.addEventListener('click', (e) => {
   }
 
   if (act === 'save-settings') {
+    const modelPick = document.getElementById('set-model-pick');
+    const pickedModel = modelPick && modelPick.value !== CUSTOM_MODEL ? modelPick.value : '';
     const values = {
       provider: document.getElementById('set-provider')?.value || 'custom',
       apiKey: document.getElementById('set-key').value.trim(),
       apiBase: document.getElementById('set-base').value.trim() || 'https://api.openai.com/v1',
-      model: document.getElementById('set-model').value.trim() || 'gpt-4o-mini',
+      model: document.getElementById('set-model').value.trim() || pickedModel || engine.DEFAULT_SETTINGS.model,
     };
     if (state) engine.saveSettings(state, values);
     else pendingSettings = values;
+    if (values.apiKey) ui.noKeyNotice = false;
     ui.settingsOpen = false;
     render();
     showToast('设置已保存');
@@ -1703,12 +1729,23 @@ window.addEventListener('keydown', (e) => {
 root.addEventListener('change', (e) => {
   if (e.target.id === 'set-provider') {
     const p = AI_PROVIDERS.find((x) => x.id === e.target.value);
+    if (!p) return;
+    const baseEl = document.getElementById('set-base');
+    const pickEl = document.getElementById('set-model-pick');
+    const modelEl = document.getElementById('set-model');
+    if (baseEl) baseEl.value = p.base;
+    const defaultModel = p.models[0] || '';
+    if (pickEl) pickEl.innerHTML = modelOptions(p.id, p.id === 'custom' ? modelEl?.value : defaultModel);
     // 自定义保留用户手填内容，不覆盖
-    if (p && p.id !== 'custom') {
-      const baseEl = document.getElementById('set-base');
-      const modelEl = document.getElementById('set-model');
-      if (baseEl) baseEl.value = p.base;
-      if (modelEl) modelEl.value = p.model;
+    if (modelEl && p.id !== 'custom') modelEl.value = defaultModel;
+    return;
+  }
+  if (e.target.id === 'set-model-pick') {
+    const modelEl = document.getElementById('set-model');
+    if (e.target.value !== CUSTOM_MODEL) {
+      if (modelEl) modelEl.value = e.target.value;
+    } else if (modelEl) {
+      modelEl.focus();
     }
     return;
   }

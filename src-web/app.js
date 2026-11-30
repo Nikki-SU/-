@@ -663,7 +663,7 @@ function renderAnswerArea(q, attempt, opts = {}) {
           </button>`;
         }).join('')}
       </div>
-      ${multi ? `<div class="multi-hint">${answered ? '已提交' : '点选/取消，4 秒后自动进入下一题'}${!answered ? ' <button class="link-btn" data-act="submit-answer">立即确认</button>' : ''}</div>` : ''}
+      ${multi ? `<div class="multi-hint">${answered ? '已提交' : '点选/取消，4 秒后自动进入下一题'}</div>${!answered ? '<button class="btn primary multi-confirm" data-act="submit-answer">立即确认</button>' : ''}` : ''}
     `;
   }
   if (readOnly) {

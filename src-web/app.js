@@ -1,6 +1,6 @@
 /**
  * 学习系统 · 前端入口
- * 信息流式刷题体验：单选免确认、多选自动翻页、解析卡片一点即走、错题清空即时反馈。
+ * UI 只负责呈现与导航；学习流程状态机全部在 engine.js，这里不复制任何流程判断。
  */
 
 import { parseCourse, LEVELS, findQuestion } from './parser.js';
@@ -16,15 +16,15 @@ let courseKey = '';       // 当前课程标识（= 磁盘上的文件名前缀�
 let courses = [];         // 数据目录里的全部课程
 let pendingSettings = null;
 const ui = {
-  view: 'question', // question | example | card | cards | section | gate | levelcleared | granddone
+  view: 'question', // question | example | card | cards | gate | levelcleared | granddone | wrongEmpty
   sectionId: null,
   cardId: null,
-  // 引导路径：chapters（逐章）→ comprehensive（综合总习题）→ clearWrong（全书错题）→ grand（大检测）→ grandWrong（大检测错题）
   stage: 'chapters',
-  cardStep: 'learn', // learn（图文+例子）| example（做例题）
-  gate: null,        // chapterReview | comprehensive | clearWrong | grand | grandWrong
-  exampleQ: null,    // 当前作答的例题（由卡片内容合成）
-  reviewMode: false, // 回顾已完成章节：只判分展示，不写进度/错题
+  entry: 'chapters',      // 左栏三入口：chapters | grand | wrong
+  cardStep: 'learn',      // learn（图文+例子）| example（做例题）
+  gate: null,
+  exampleQ: null,
+  reviewMode: false,
   reviewChapterIdx: null,
   feedback: null,
   answerDraft: '',
@@ -37,6 +37,9 @@ const ui = {
   coursesOpen: false,
   celebrate: false,
   toast: null,
+  chapterExpanded: false, // 章节列表两态：折叠只显示当前章，展开显示全部
+  activeStageId: null,    // 流程条当前展开在 30%~70% 区的大节点
+  activeSubId: null,      // 内容区当前显示的小节点
 };
 
 /* ---------------- 工具 ---------------- */
@@ -66,7 +69,8 @@ function rich(text) {
     if (!safe) return '';
     return `\u0000IMG${imgs.push(safe) - 1}\u0000`;
   };
-  s = s.replace(/<img\s+[^>]*?src\s*=\s*["']([^"']+)["'][^>]*>/gi, (m, src) => stash(src));
+  s = s.replace(/<img\s+[^>]*?src\s*=\s*"([^"]*)"[^>]*>/gi, (m, src) => stash(src));
+  s = s.replace(/<img\s+[^>]*?src\s*=\s*'([^']*)'[^>]*>/gi, (m, src) => stash(src));
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, alt, src) => stash(src));
   s = escapeHtml(s);
   s = s.replace(/\u0000IMG(\d+)\u0000/g, (m, i) => {
@@ -105,9 +109,12 @@ function confetti() {
   return html + '</div>';
 }
 
+function currentLevel() {
+  return course.levels.find((l) => l.id === state.levelId) || course.levels[0];
+}
+
 /* ---------------- 课程加载 ---------------- */
 
-/** 从 Markdown 一级标题（或文件名）提取课程标识，并清洗为合法文件名 */
 function deriveCourseKey(md, filename) {
   let title = '';
   try { title = parseCourse(md).title || ''; } catch { /* 解析失败则用文件名 */ }
@@ -117,7 +124,6 @@ function deriveCourseKey(md, filename) {
   return store.sanitizeCourseKey(title);
 }
 
-/** 打开数据目录里的某门课程：读 md + 读该课程独立进度 */
 async function openCourse(key) {
   const md = await store.readCourse(key);
   if (!md) throw new Error('课程文件不存在或为空');
@@ -126,7 +132,6 @@ async function openCourse(key) {
   await store.setLastCourse(key);
 }
 
-/** 选择/更换学习数据目录（用户取消会抛 AbortError） */
 async function pickDirFlow() {
   try {
     await store.pickDirectory();
@@ -134,7 +139,6 @@ async function pickDirFlow() {
     ui.settingsOpen = false;
     ui.importOpen = false;
     ui.coursesOpen = false;
-    // 换了目录就等于换了一批课程，不能继续显示旧目录里的课程
     course = null; state = null; courseKey = '';
     if (courses.length) {
       try { await openCourse(courses[0]); } catch { /* 文件损坏则回欢迎页 */ }
@@ -147,9 +151,8 @@ async function pickDirFlow() {
   }
 }
 
-/** 导入前确保存储可用：支持磁盘 API 但还没选目录时，先引导用户选目录 */
 async function ensureReady() {
-  if (!store.isFsSupported()) return true; // localStorage 降级可用
+  if (!store.isFsSupported()) return true;
   if (store.hasDirectory()) return true;
   try {
     await store.pickDirectory();
@@ -162,14 +165,13 @@ async function ensureReady() {
   }
 }
 
-/** 导入（或覆盖）一门课程。导入会重置这门课的进度，不影响其它课程。 */
 async function importMarkdown(md, filename) {
   if (!await ensureReady()) return;
   const key = deriveCourseKey(md, filename);
   const exists = courses.includes(key);
   if (exists && !window.confirm(`课程「${key}」已存在。覆盖会重置这门课程的进度（其它课程不受影响）。确定继续吗？`)) return;
   await store.writeCourse(key, md);
-  await store.clearProgress(key); // 导入 = 这门课从头开始
+  await store.clearProgress(key);
   courses = await store.listCourses();
   await openCourse(key);
   showToast(exists ? `课程「${key}」已覆盖，进度已重置` : `课程「${key}」已导入`);
@@ -184,15 +186,17 @@ function loadMarkdown(md, key, saved) {
     pendingSettings = null;
     engine.saveState(state);
   }
-  // 学习流程：进来先学当前章的第一张卡片（图文 → 做例题 → 习题），不是直接刷题
   ui.view = 'card';
-  ui.stage = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
+  ui.stage = 'chapters'; ui.entry = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
   ui.exampleQ = null; ui.reviewMode = false; ui.reviewChapterIdx = null;
   ui.sectionId = null;
   ui.cardId = null;
   ui.feedback = null;
   ui.answerDraft = '';
   ui.selected = [];
+  ui.chapterExpanded = false;
+  ui.activeStageId = null;
+  ui.activeSubId = null;
   clearTimers();
   const first = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
   const chIdx = engine.currentChapterIndex(state, course, first.id);
@@ -203,9 +207,109 @@ function loadMarkdown(md, key, saved) {
   ui.sectionId = firstCard ? firstCard.sectionId : (first.sections[0]?.id || null);
   const firstQ = engine.chapterQuestions(course, first.id, chIdx)[0];
   state.current.qid = firstQ ? firstQ.id : null;
-  if (!firstCard) ui.view = 'cards'; // 旧格式无卡片时退回整节卡片视图
+  if (!firstCard) ui.view = 'cards';
+  // 初始停在卡片视图，流程条当前小节点也应指向卡片
+  syncActive(null, ui.cardId);
   engine.saveState(state);
   render();
+}
+
+/* ---------------- 流程条数据（只读取 course / state，不改状态） ---------------- */
+
+function attemptColor(qid) {
+  const a = state.attempts[qid];
+  if (!a || !a.count) return 'gray';
+  if (a.lastCorrect) return 'green';
+  if ((a.lastScore || 0) > 0) return 'yellow';
+  return 'red';
+}
+
+function exampleColor(cardId) {
+  if (engine.isExampleDone(state, cardId)) return 'green';
+  return attemptColor(`${cardId}-example`);
+}
+
+function cardColor(cardId) {
+  return engine.isCardRead(state, cardId) ? 'blue' : 'gray';
+}
+
+/** 一组小节点的聚合色：整组都完成 → 蓝（大节点填蓝）；否则按错误程度取色 */
+function groupColor(colors) {
+  if (!colors.length) return 'gray';
+  if (colors.every((c) => c === 'blue' || c === 'green')) return 'blue';
+  if (colors.every((c) => c === 'gray')) return 'gray';
+  if (colors.every((c) => c === 'red')) return 'red';
+  if (colors.every((c) => c === 'blue')) return 'blue';
+  return 'yellow';
+}
+
+/** 把当前级别拆成流程条上的大节点（阶段）与大节点内部的小节点 */
+function buildFlow() {
+  if (!course || !state) return [];
+  const lv = currentLevel();
+  const chapters = engine.chapterSections(course, lv.id);
+  const stages = [];
+  chapters.forEach((ch, ci) => {
+    const cards = engine.sectionCards(course, lv.id, ch.id);
+    cards.forEach((card) => {
+      const subs = [];
+      subs.push({
+        id: `card:${card.id}`, kind: 'card', cardId: card.id,
+        color: cardColor(card.id), chapterIdx: ci,
+      });
+      if (engine.hasCardExample(card)) {
+        subs.push({
+          id: `example:${card.id}`, kind: 'example', cardId: card.id,
+          qid: `${card.id}-example`, color: exampleColor(card.id), chapterIdx: ci,
+        });
+      }
+      engine.cardQuestions(course, card.id).forEach((q) => {
+        subs.push({
+          id: `q:${q.id}`, kind: 'question', qid: q.id,
+          color: attemptColor(q.id), chapterIdx: ci,
+        });
+      });
+      stages.push({ id: `stage:${card.id}`, kind: 'card', chapterIdx: ci, subs, color: groupColor(subs.map((s) => s.color)) });
+    });
+    // 章末测试：菱形小节点自成一组，落在章序列末尾
+    const scope = engine.chapterScopeIds(course, lv.id, ci);
+    const endQs = scope && scope.endId ? lv.questions.filter((q) => q.sectionId === scope.endId) : [];
+    if (endQs.length) {
+      const subs = endQs.map((q) => ({
+        id: `q:${q.id}`, kind: 'chapterEnd', qid: q.id,
+        color: attemptColor(q.id), chapterIdx: ci,
+      }));
+      stages.push({ id: `stage:end:${ci}`, kind: 'chapterEnd', chapterIdx: ci, subs, color: groupColor(subs.map((s) => s.color)) });
+    }
+  });
+  return stages;
+}
+
+/** 根据当前视图/题目定位应该展开的大节点与小节点 */
+function syncActive(qid, cardId) {
+  const stages = buildFlow();
+  let stage = null;
+  if (cardId) stage = stages.find((s) => s.subs.some((x) => x.cardId === cardId));
+  if (!stage && qid) stage = stages.find((s) => s.subs.some((x) => x.qid === qid));
+  if (!stage) return;
+  ui.activeStageId = stage.id;
+  const sub = (qid && stage.subs.find((x) => x.qid === qid))
+    || (cardId && stage.subs.find((x) => x.cardId === cardId))
+    || stage.subs[0];
+  ui.activeSubId = sub ? sub.id : null;
+}
+
+function activeStage(stages) {
+  let s = stages.find((x) => x.id === ui.activeStageId);
+  if (!s && (ui.view === 'card' || ui.view === 'example') && ui.cardId) {
+    s = stages.find((x) => x.subs.some((sub) => sub.cardId === ui.cardId));
+  }
+  if (!s && ui.view === 'question' && state.current.qid) {
+    s = stages.find((x) => x.subs.some((sub) => sub.qid === state.current.qid));
+  }
+  if (!s) s = stages[0];
+  if (s) ui.activeStageId = s.id;
+  return s || null;
 }
 
 /* ---------------- 渲染 ---------------- */
@@ -215,15 +319,19 @@ function render() {
     root.innerHTML = renderWelcome();
     return;
   }
-  const lv = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
+  const lv = currentLevel();
   const q = currentQuestion();
+  const total = lv.questions.length;
+  const done = lv.questions.filter((x) => state.attempts[x.id] && state.attempts[x.id].count > 0).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
   root.innerHTML = `
     ${renderHeader(lv)}
     ${store.getWarning() ? `<div class="storage-notice slim">⚠ ${escapeHtml(store.getWarning())}</div>` : ''}
     <div class="layout">
-      ${renderSidebar(lv)}
-      <main class="main" id="main">
-        ${renderMain(lv, q)}
+      ${renderSidebar(lv, pct, done, total)}
+      <main class="main">
+        ${renderFlowbar()}
+        <div class="content" id="content">${renderMain(lv, q)}</div>
       </main>
     </div>
     ${ui.feedback ? renderFeedback(q) : ''}
@@ -272,13 +380,13 @@ function renderWelcome() {
         <div class="welcome-features">
           <div><b>三级闯关</b><span>刷一遍 + 清错题 + 大检测，全部完成才放行</span></div>
           <div><b>四种题型</b><span>选择 / 填空 / 问答 / 名词解释，按级别声明适配</span></div>
-          <div><b>信息流刷题</b><span>单选点按即选，多选自动翻页，解析一点即走</span></div>
+          <div><b>图形导航</b><span>流程条点节点翻页，错题库随时独立清理</span></div>
         </div>
         <div class="welcome-actions">
           <button class="btn primary lg" data-act="use-demo">使用内置示例课程</button>
           <button class="btn ghost lg" data-act="open-import">导入 Markdown 课程</button>
         </div>
-        <button class="link-btn" data-act="open-settings">⚙ 配置 AI 判题 Key（填空 / 问答 / 名词解释需要）</button>
+        <button class="link-btn" data-act="open-settings">配置 AI 判题 Key（填空 / 问答 / 名词解释需要）</button>
       </div>
       ${ui.settingsOpen ? renderSettings() : ''}
       ${ui.importOpen ? renderImport() : ''}
@@ -288,89 +396,101 @@ function renderWelcome() {
   `;
 }
 
+/** 顶栏：课程名 · 切换课程 · ＋（上传）· 设置 */
 function renderHeader(lv) {
   return `
     <header class="topbar">
-      <div class="brand"><span class="logo-dot">学</span><span>学习系统</span></div>
-      <select class="course-select" data-act="switch-course" title="切换课程" ${courses.length ? '' : 'disabled'}>
-        ${courses.map((k) => `<option value="${escapeHtml(k)}" ${k === courseKey ? 'selected' : ''}>${escapeHtml(k)}</option>`).join('') || '<option>（暂无课程）</option>'}
-      </select>
-      <nav class="level-tabs">
-        ${LEVELS.map((l, i) => {
-          const ls = state.levelStates[l.id];
-          const locked = !engine.canAccessLevel(state, course, l.id);
-          return `<button class="level-tab ${l.id === lv.id ? 'active' : ''} ${locked ? 'locked' : ''} ${ls.cleared ? 'done' : ''}"
-            data-act="switch-level" data-level="${l.id}" ${locked ? 'title="完成上一级后解锁"' : ''}>
-            <span class="tab-num">${i + 1}</span>${l.name}${ls.cleared ? ' ✓' : ''}${locked ? ' 🔒' : ''}
-          </button>`;
-        }).join('')}
-      </nav>
-      <div class="top-actions">
-        <button class="icon-btn" data-act="open-courses" title="课程管理">课程</button>
-        <button class="icon-btn" data-act="open-import" title="导入课程">导入</button>
-        <button class="icon-btn" data-act="open-settings" title="设置">设置</button>
-      </div>
+      <span class="course-name">${escapeHtml(courseKey)} · ${escapeHtml(lv.name)}</span>
+      <button class="icon-btn" data-act="open-courses">切换课程</button>
+      <span class="spacer"></span>
+      <button class="plus-btn" data-act="open-import" aria-label="导入课程">＋</button>
+      <button class="icon-btn" data-act="open-settings">设置</button>
     </header>
   `;
 }
 
-function renderSidebar(lv) {
+/** 左栏：固定块（圆环 + 三入口）+ 可滚动区（章节两态） */
+function renderSidebar(lv, pct, done, total) {
   const ls = state.levelStates[lv.id];
   const chapters = engine.chapterSections(course, lv.id);
-  const doneChapters = chapters.filter((ch, i) => engine.isChapterDone(state, course, lv.id, i)).length;
-  const chPct = chapters.length ? Math.round((doneChapters / chapters.length) * 100) : 0;
-  const currentChIdx = engine.currentChapterIndex(state, course, lv.id);
+  const curIdx = engine.currentChapterIndex(state, course, lv.id);
+  const wrongCount = ls.wrongIds.length;
+  const entryBtn = (key, label, badge) => `
+    <button class="side-entry ${ui.entry === key ? 'active' : ''}" data-act="entry" data-entry="${key}">
+      <span>${label}</span>${badge ? `<span class="badge">${badge}</span>` : ''}
+    </button>`;
   return `
     <aside class="sidebar">
-      <section class="panel">
-        <div class="panel-title">闯关进度 · ${lv.name}</div>
-        <div class="progress-ring">
-          <div class="ring" style="--p:${chPct}%"><span>${chPct}%</span></div>
-          <div class="ring-info">
-            <div>章节 <b>${doneChapters}</b> / ${chapters.length} 已完成</div>
-            <div class="dim">当前第 ${currentChIdx + 1} 章 · 卡片 ${(ls.readCardIds || []).length}/${lv.cards.length} 已学</div>
-            <div class="dim">全书错题 ${ls.wrongIds.length} · 大检测 ${ls.grandDone ? (ls.grandWrongCleared ? '通关' : '待清错题') : '未开始'}</div>
+      <div class="side-fixed">
+        <div class="side-progress">
+          <div class="ring" style="--p:${pct}%"><div class="ring-in"><b>${pct}%</b><small>${done}/${total}</small></div></div>
+          <div class="side-entries">
+            ${entryBtn('chapters', '学习阶段')}
+            ${entryBtn('grand', '大检测阶段')}
+            ${entryBtn('wrong', '错题库', wrongCount || '')}
           </div>
         </div>
-        <div class="check-list">
-          <div class="${engine.chaptersAllDone(state, course, lv.id) ? 'ok' : ''}">① 全部章节（卡片→例题→习题→章后→本章错题）</div>
-          <div class="${engine.isComprehensiveDone(state, course, lv.id) ? 'ok' : ''}">② 综合总习题（期中→期末→补漏）</div>
-          <div class="${ls.wrongIds.length === 0 ? 'ok' : ''}">③ 全书错题本清空</div>
-          <div class="${ls.grandDone ? 'ok' : ''}">④ 大检测作答完成</div>
-          <div class="${ls.grandDone && ls.grandWrongCleared ? 'ok' : ''}">⑤ 大检测错题本清空</div>
-        </div>
-        ${ls.cleared ? '<div class="clear-badge">✓ 本级已通关，下一级已解锁</div>' : ''}
-      </section>
-      <section class="panel">
-        <div class="panel-title">当前流程</div>
-        <div class="flow-cta"><button class="btn primary" data-act="resume-flow">继续学习 →</button></div>
-        <p class="dim tiny">按顺序前进：逐章学完 → 综合总习题 → 全书错题 → 大检测 → 大检测错题。已完成章节可在下方回顾。</p>
-      </section>
-      <section class="panel sections-panel">
-        <div class="panel-title">章节导航（逐章解锁）</div>
-        <div class="section-list">
-          ${chapters.length ? chapters.map((ch, i) => {
-            const locked = !engine.isChapterUnlocked(state, course, lv.id, i);
-            const done = engine.isChapterDone(state, course, lv.id, i);
-            const isCur = i === currentChIdx && !done;
-            return `<button class="section-item ${isCur ? 'active' : ''} ${done ? 'done' : ''} ${locked ? 'locked' : ''}" data-act="open-chapter" data-chapter="${i}" ${locked ? 'title="完成上一章后解锁"' : ''}>
-              <span>${locked ? '🔒 ' : (done ? '✓ ' : '')}${escapeHtml(ch.title.replace(/^第\d+章\s*/, ''))}</span>
-              <small>${locked ? '未解锁' : (done ? '已完成 · 可回顾' : (isCur ? '学习中' : '待学'))}</small>
-            </button>`;
-          }).join('') : '<div class="dim">（本章节暂无内容）</div>'}
-        </div>
-      </section>
-      <div class="side-foot">
-        <button class="link-btn" data-act="reset-progress">重置本课程进度</button>
+      </div>
+      <div class="side-scroll">
+        <div class="chap-head" data-act="toggle-chapters"><span>章节</span><i>${ui.chapterExpanded ? '▴' : '▾'}</i></div>
+        ${ui.chapterExpanded
+          ? (chapters.length ? chapters.map((ch, i) => chapterRow(ch, i, curIdx, lv.id)).join('') : '<div class="dim tiny">（暂无章节）</div>')
+          : (chapters[curIdx] ? `<button class="chap-one" data-act="expand-chapters">
+              <span class="chap-dot ${engine.isChapterDone(state, course, lv.id, curIdx) ? 'done' : 'cur'}"></span>
+              <span class="chap-name">${escapeHtml(chapters[curIdx].title.replace(/^第\d+章\s*/, ''))}</span>
+              <span class="chap-arrow">▾</span>
+            </button>` : '<div class="dim tiny">（暂无章节）</div>')}
       </div>
     </aside>
+  `;
+}
+
+function chapterRow(ch, i, curIdx, levelId) {
+  const locked = !engine.isChapterUnlocked(state, course, levelId, i);
+  const done = engine.isChapterDone(state, course, levelId, i);
+  const cur = i === curIdx && !done;
+  const dot = cur ? 'cur' : (done ? 'done' : (locked ? 'locked' : ''));
+  return `<button class="chap-item ${cur ? 'cur' : ''} ${locked ? 'is-locked' : ''}" data-act="open-chapter" data-chapter="${i}">
+    <span class="chap-dot ${dot}"></span>
+    <span class="chap-name">${escapeHtml(ch.title.replace(/^第\d+章\s*/, ''))}</span>
+    ${done ? '<span class="chap-check">✓</span>' : ''}
+  </button>`;
+}
+
+/** 流程条：一条细线 + 首尾空心方块 + 30%~70% 展开区 + 两侧折叠节点。无任何文字标签。 */
+function renderFlowbar() {
+  const stages = buildFlow();
+  const act = activeStage(stages);
+  const idx = act ? stages.indexOf(act) : -1;
+  const left = idx > 0 ? stages.slice(0, idx) : [];
+  const right = idx >= 0 ? stages.slice(idx + 1) : stages;
+  const foldNode = (s, i, count, side) => {
+    const pos = count === 1 ? (side === 'left' ? 15 : 85) : (side === 'left' ? 4 + (i / (count - 1)) * 23 : 73 + (i / (count - 1)) * 23);
+    return `<button class="flow-node fold ${s.color}" style="left:${pos}%;width:calc(28% / ${count});max-width:16px" data-act="flow-stage" data-stage="${s.id}"></button>`;
+  };
+  const subNode = (sub, i, count) => {
+    const pos = count === 1 ? 50 : 31 + (i / (count - 1)) * 38;
+    const cur = sub.id === ui.activeSubId;
+    return `<button class="flow-node sub ${sub.kind} ${sub.color} ${cur ? 'cur' : ''}" style="left:${pos}%;width:calc(20% / ${count});max-width:11px" data-act="flow-sub" data-stage="${act.id}" data-sub="${sub.id}"></button>`
+      + (cur ? `<span class="flow-marker" style="left:${pos}%"></span>` : '');
+  };
+  return `
+    <div class="flowbar">
+      <div class="flow-line"></div>
+      <div class="flow-band"></div>
+      <div class="flow-cap start"></div>
+      <div class="flow-cap end"></div>
+      ${left.map((s, i) => foldNode(s, i, left.length, 'left')).join('')}
+      ${right.map((s, i) => foldNode(s, i, right.length, 'right')).join('')}
+      ${act ? act.subs.map((sub, i) => subNode(sub, i, act.subs.length)).join('') : ''}
+    </div>
   `;
 }
 
 function renderMain(lv, q) {
   if (ui.view === 'levelcleared') return renderLevelCleared(lv);
   if (ui.view === 'granddone') return renderGrandDone(lv);
-  if (ui.view === 'section') return renderOutlineView(lv);
+  if (ui.view === 'wrongEmpty') return renderWrongEmpty();
   if (ui.view === 'gate') return renderGateView(lv);
   if (ui.view === 'example') return renderExampleView(lv);
   if (ui.view === 'card') return renderCardView(lv);
@@ -378,39 +498,11 @@ function renderMain(lv, q) {
   return renderQuestionView(lv, q);
 }
 
-/** 课程目录：按学习流程顺序列出各节，标出已学卡片/刷题进度 */
-function renderOutlineView(lv) {
-  const rows = lv.sections.map((s, i) => {
-    const read = engine.areCardsRead(state, s.id);
-    const hasCards = engine.sectionHasCards(course, lv.id, s.id);
-    const qDone = s.questionIds.filter((id) => state.attempts[id]).length;
-    const step = s.type === 'overview' ? '先看全书概览' :
-      s.type === 'logic' ? '再理清全书逻辑' :
-      s.type === 'chapterEnd' ? '章末练习' :
-      /midterm/.test(s.type) ? '期中综合' :
-      /final/.test(s.type) ? '期末综合' :
-      '学卡片 → 做例题习题';
-    return `<button class="outline-row" data-act="open-section" data-section="${s.id}">
-      <span class="outline-num">${i + 1}</span>
-      <span class="outline-main"><b>${escapeHtml(s.title)}</b><small>${step}</small></span>
-      <span class="outline-state">${hasCards ? (read ? '卡片✓' : '待学卡片') : ''} ${qDone}/${s.questionIds.length} 题</span>
-    </button>`;
-  }).join('');
-  return `
-    <div class="study-view">
-      <div class="view-head">
-        <div>
-          <div class="eyebrow">${lv.name} · 学习路线</div>
-          <h2>课程目录</h2>
-          <p class="dim flow-hint">按顺序学：概览 → 逻辑 → 每章（先卡片后做题）→ 章末 → 综合。错题本随时可进，大检测要等全部学完并清完错题才开放。</p>
-        </div>
-      </div>
-      <div class="outline-list">${rows}</div>
-    </div>
-  `;
+function renderWrongEmpty() {
+  return `<div class="study-view center-view"><div class="big-icon ok">✓</div><h2>错题库已清空</h2></div>`;
 }
 
-/** 把卡片正文拆成「图文+例子」与「带讲解的例题」两段，形成两个明确的学习步骤 */
+/** 把卡片正文拆成「图文+例子」与「可作答的讲解例题」两段 */
 function splitCardContent(content) {
   const s = String(content || '');
   const i = s.indexOf('**讲解例题：');
@@ -418,182 +510,37 @@ function splitCardContent(content) {
   return { learn: s.slice(0, i).trim(), example: s.slice(i).trim() };
 }
 
-/** 学习路径进度条：始终知道自己在这条路的第几步 */
-function renderPath(stepText) {
-  const stages = [
-    { id: 'chapters', name: '章节学习' },
-    { id: 'comprehensive', name: '综合总习题' },
-    { id: 'clearWrong', name: '全书错题' },
-    { id: 'grand', name: '大检测' },
-    { id: 'grandWrong', name: '大检测错题' },
-  ];
-  const cur = stages.findIndex((s) => s.id === ui.stage);
-  return `<div class="study-path">
-    <div class="path-now">${stepText}</div>
-    <div class="path-steps">${stages.map((s, i) => `<span class="${i === cur ? 'now' : (i < cur ? 'done' : '')}">${i + 1}. ${s.name}</span>`).join('<i>→</i>')}</div>
-  </div>`;
-}
-
-/** 题目的位置提示：卡片第3步 / 章末 / 综合检测 / 清错题 / 大检测 */
-function questionStepText(lv, q) {
-  if (!q) return '';
-  const mode = state.current.mode;
-  const ls = state.levelStates[lv.id];
-  if (mode === 'chapterReview') return `第 ${engine.currentChapterIndex(state, course, lv.id) + 1} 章 · 本章错题回顾（做对为止）· 剩 ${engine.getQueue(state, course, 'chapterReview').length} 道`;
-  if (mode === 'grandWrong') return `大检测错题本 · 清空后才能过关 · 剩 ${ls.wrongIds.length} 道`;
-  if (mode === 'wrong') return `全书错题本 · 清空后才能进大检测 · 剩 ${ls.wrongIds.length} 道`;
-  if (mode === 'grand') return `大检测 · 全书重新过一遍 · 第 ${q.number} 题`;
-  if (mode === 'comprehensive') {
-    const comps = engine.consolidationQuestions(course, lv.id);
-    const i = comps.findIndex((x) => x.id === q.id) + 1;
-    const name = q.sectionType === 'midterm' ? '期中综合'
-      : (q.sectionType === 'final' ? '期末综合' : (engine.isComprehensiveQuestion(q) ? '综合' : '全书补漏'));
-    return `综合总习题 · ${name} · 第 ${i}/${comps.length} 题`;
-  }
-  if (q.sectionId && chapterIndexForSection(lv, q.sectionId) >= 0) {
-    const ci = chapterIndexForSection(lv, q.sectionId) + 1;
-    if (q.cardId) {
-      const card = engine.cardById(course, q.cardId);
-      const cards = engine.sectionCards(course, lv.id, card?.sectionId);
-      const si = cards.findIndex((c) => c.id === q.cardId) + 1;
-      const cq = engine.cardQuestions(course, q.cardId);
-      return `第 ${ci} 章 · 卡片 ${si}/${cards.length} · 第 3 步：做本卡习题（${cq.findIndex((x) => x.id === q.id) + 1}/${cq.length}）`;
-    }
-    return `第 ${ci} 章 · 章后习题（章末练习）`;
-  }
-  return `第 ${q.number} 题`;
-}
-
-/** 阶段之间的门：一步一步往前带，不做成并列菜单 */
-function renderGateView(lv) {
-  const ls = state.levelStates[lv.id];
-  const chaptersOk = engine.chaptersAllDone(state, course, lv.id);
-  const compOk = engine.isComprehensiveDone(state, course, lv.id);
-  const compCount = engine.consolidationQuestions(course, lv.id).length;
-  // 本章错题回顾：章末习题做完后的必经关，做对/清空才算本章完成
-  if (ui.gate === 'chapterReview') {
-    const pending = engine.getQueue(state, course, 'chapterReview');
-    const chIdx = engine.currentChapterIndex(state, course, lv.id);
-    return `<div class="study-view gate-view"><div class="view-head"><div>
-      <div class="eyebrow">第 ${chIdx + 1} 章 · 收尾</div><h2>回顾本章错题本</h2>
-      <p class="dim">本章的卡片例题、卡片习题、章后习题都已完成。把做错的 ${pending.length} 道题重做一遍，做对为止——清空后才算本章完成、解锁下一章。</p>
-    </div></div>${renderPath(`第 ${chIdx + 1} 章 · 本章错题回顾 · 剩 ${pending.length} 道`)}
-    <div class="flow-cta"><button class="btn primary lg" data-act="gate-chapter-review">进入本章错题回顾（${pending.length} 道） →</button></div></div>`;
-  }
-  if (ui.gate === 'comprehensive') {
-    return `<div class="study-view gate-view"><div class="view-head"><div>
-      <div class="eyebrow">全部章节完成后 · 下一步</div><h2>综合总习题</h2>
-      <p class="dim">所有章节（卡片→例题→习题→章后→本章错题）已完成。现在做期中、期末综合题与全书补漏题，检验跨章节掌握程度。</p>
-    </div></div>${renderPath('正在进入：综合总习题（期中→期末→补漏）')}
-    <div class="flow-cta"><button class="btn primary lg" data-act="gate-comprehensive">开始综合总习题（${compCount} 题） →</button></div></div>`;
-  }
-  if (ui.gate === 'clearWrong') {
-    return `<div class="study-view gate-view"><div class="view-head"><div>
-      <div class="eyebrow">综合总习题完成后</div><h2>清空整本书的错题本</h2>
-      <p class="dim">把全书积累的错题全部重做、清空，才能进入大检测。</p>
-    </div></div>${renderPath('正在进入：全书错题')}
-    <div class="flow-cta">${ls.wrongIds.length
-      ? `<button class="btn primary lg" data-act="gate-clear-wrong">进入全书错题本，清空 ${ls.wrongIds.length} 道错题 →</button>`
-      : `<button class="btn primary lg" data-act="gate-grand">错题已清空，进入大检测 →</button>`}</div></div>`;
-  }
-  if (ui.gate === 'grandWrong') {
-    return `<div class="study-view gate-view"><div class="view-head"><div>
-      <div class="eyebrow">大检测作答完成后 · 最后一步</div><h2>清空大检测的错题本</h2>
-      <p class="dim">大检测里做错的 ${ls.wrongIds.length} 道题要重做、做对。清空这一关，才算本级通关、解锁下一级。</p>
-    </div></div>${renderPath('正在进入：大检测错题')}
-    <div class="flow-cta"><button class="btn primary lg" data-act="gate-grand-wrong">进入大检测错题本（${ls.wrongIds.length} 道） →</button></div></div>`;
-  }
-  // grand gate
-  const items = [
-    { ok: chaptersOk, text: '全部章节学完（卡片→例题→习题→章后→本章错题）' },
-    { ok: compOk, text: '综合总习题完成（期中→期末→补漏）' },
-    { ok: ls.wrongIds.length === 0, text: '全书错题库已清空' },
-  ];
-  const allOk = items.every((x) => x.ok);
-  return `<div class="study-view gate-view"><div class="view-head"><div>
-    <div class="eyebrow">大检测 · 全书最后一遍</div><h2>大检测</h2>
-    <p class="dim">大检测是"学完一遍之后的纯做题"：全书所有题重新过一遍，检验整体掌握。做完还要清空大检测的错题本。</p>
-  </div></div>${renderPath('正在进入：大检测')}
-  <div class="gate-check">${items.map((x) => `<div class="${x.ok ? 'ok' : ''}">${x.ok ? '✓' : '○'} ${x.text}</div>`).join('')}</div>
-  <div class="flow-cta">${allOk
-    ? `<button class="btn primary lg" data-act="gate-grand">开始大检测 →</button>`
-    : `<span class="dim">请先完成上面未打勾的项目</span>`}</div></div>`;
-}
-
-/**
- * 卡片级学习单元：第1步看图文+例子 → 第2步「做」例题（做对才继续）→ 第3步做这卡的习题。
- */
+/** 卡片内容：图文 + 例子，是真实内容不是说明文字 */
 function renderCardView(lv) {
   let card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
   if (!card) return renderCardsView(lv);
   ui.cardId = card.id;
-  const exampleQ = engine.parseCardExample(card);
   const parts = splitCardContent(card.content);
-  const chapterCards = engine.sectionCards(course, lv.id, card.sectionId);
-  const chapter = lv.sections.find((s) => s.id === card.sectionId);
-  const chapterIdx = chapterIndexForSection(lv, card.sectionId) + 1;
-  const idxInCh = chapterCards.findIndex((c) => c.id === card.id) + 1;
-  const qids = card.questionIds || lv.questions.filter((q) => q.cardId === card.id).map((q) => q.id);
-  const hasImg = /data:image\/|<img\s/i.test(parts.learn);
-  const stepText = `第 ${chapterIdx} 章 ${chapter ? escapeHtml(chapter.title.replace(/^第\d+章\s*/, '')) : ''} · 卡片 ${idxInCh}/${chapterCards.length} · 第 1 步：看图文+例子`;
-  const cta = exampleQ
-    ? `<button class="btn primary lg" data-act="card-example">看完了，下一步：做这道例题 →</button>`
-    : `<button class="btn primary lg" data-act="card-done">${engine.isCardRead(state, card.id) ? '学完了，再做这卡的题 →' : '学完了，做这卡的题 →'}</button>`;
   return `
     <div class="study-view card-study">
-      <div class="view-head">
-        <div>
-          <div class="eyebrow">${lv.name} · ${ui.reviewMode ? '章节回顾' : '卡片级学习'} · 第 ${chapterIdx} 章</div>
-          <h2>${escapeHtml(card.title)}</h2>
-          <p class="dim flow-hint">先懂再做：看卡片理解知识点 → ${exampleQ ? '把例题真正做一遍（做对才继续）→ ' : ''}趁热做这卡的 ${qids.length} 道题。</p>
-        </div>
-        ${ui.reviewMode
-          ? '<button class="btn ghost" data-act="exit-review">退出回顾</button>'
-          : '<button class="btn ghost" data-act="show-outline">课程目录</button>'}
-      </div>
-      ${renderPath(stepText)}
+      <h2 class="only-title">${escapeHtml(card.title)}</h2>
       <article class="learn-card">
-        <div class="learn-card-head"><span class="dot"></span>图文讲解 · 先理解知识点${hasImg ? '（含 PPT 原图）' : ''}</div>
         <div class="learn-card-body card-rich">${rich(parts.learn) || '<span class="dim">（内容为空）</span>'}</div>
       </article>
-      <div class="flow-cta">${cta}</div>
     </div>
   `;
 }
 
-/** 卡片例题作答：显示题干 → 用户选/答 → 判分 → 弹讲解；做对才进本卡习题 */
+/** 例题：作答 + 讲解 */
 function renderExampleView(lv) {
   const q = ui.exampleQ;
   if (!q) return renderCardView(lv);
   const attempt = state.attempts[q.id];
-  const chapterCards = engine.sectionCards(course, lv.id, q.sectionId);
-  const idxInCh = chapterCards.findIndex((c) => c.id === q.cardId) + 1;
-  const chIdx = chapterIndexForSection(lv, q.sectionId) + 1;
-  const stepText = `第 ${chIdx} 章 · 卡片 ${idxInCh}/${chapterCards.length} · 第 2 步：做这道例题（做对才做习题）`;
+  const readOnly = !!attempt && attempt.lastCorrect === true;
   return `
     <div class="study-view question-view">
-      ${renderPath(stepText)}
-      <div class="q-top">
-        <div class="q-tags">
-          <span class="tag type">${q.typeName}</span>
-          <span class="tag">例题</span>
-          ${ui.reviewMode ? '<span class="tag muted">回顾中</span>' : ''}
-        </div>
-        <div class="q-counter">例题 1 / 1</div>
-      </div>
-      <div class="q-progress"><i style="width:${ui.feedback ? 100 : 0}%"></i></div>
-      <div class="q-scroll">
-        <div class="q-content">${rich(q.content)}</div>
-        ${renderAnswerArea(q, attempt)}
-      </div>
-      ${ui.reviewMode ? '<div class="flow-cta"><button class="btn ghost" data-act="exit-review">退出回顾</button></div>' : ''}
+      <div class="q-content">${rich(q.content)}</div>
+      ${renderAnswerArea(q, attempt, { readOnly, explanation: q.explanation })}
     </div>
   `;
 }
 
-/**
- * 旧格式回退：一节多张卡片同时展示（新格式已不用，保留兼容）。
- */
+/** 旧格式回退：一节多张卡片同时展示 */
 function renderCardsView(lv) {
   const section = lv.sections.find((s) => s.id === ui.sectionId);
   let cards = [];
@@ -602,73 +549,35 @@ function renderCardsView(lv) {
     if (!cards.length) cards = lv.cards.filter((c) => c.sectionId === section.id);
   }
   if (!cards.length && section && (section.type === 'chapter' || section.type === 'overview' || section.type === 'logic')) {
-    // 章节若无专属卡片，展示本级全部卡片（题库里卡片集中在章首，题目在"本章例题与习题"后）
     cards = lv.cards;
   }
   const title = section ? section.title : '学习卡片';
   const sectionText = section ? section.lines.join('\n').trim() : '';
   const hasCards = cards.length > 0;
-  const read = section ? engine.areCardsRead(state, section.id) : false;
-  const idx = lv.sections.findIndex((s) => s.id === ui.sectionId);
-  const total = lv.sections.length;
   return `
     <div class="study-view">
-      <div class="view-head">
-        <div>
-          <div class="eyebrow">${lv.name} · 第 ${idx + 1} / ${total} 节 · 第一步：学知识</div>
-          <h2>${escapeHtml(title)}</h2>
-          <p class="dim flow-hint">${hasCards ? '先读懂下面的知识卡片（含例子），学完再去做题——不会知识点就做题是学不进去的。' : '这一节没有新卡片，可直接做题。'}</p>
-        </div>
-        <button class="btn ghost" data-act="show-outline">课程目录</button>
-      </div>
+      <h2 class="only-title">${escapeHtml(title)}</h2>
       ${sectionText ? `<div class="prose-card">${rich(sectionText)}</div>` : ''}
-      ${cards.map((c, i) => `
+      ${cards.map((c) => `
         <article class="learn-card">
-          <div class="learn-card-head"><span class="dot"></span>卡片 ${i + 1} · ${escapeHtml(c.title)}</div>
           <div class="learn-card-body">${rich(c.content) || '<span class="dim">（卡片内容为空）</span>'}</div>
         </article>`).join('')}
-      ${!hasCards && !sectionText ? '<div class="empty">这一节没有学习卡片，直接做题即可。</div>' : ''}
-      <div class="flow-cta">
-        ${hasCards
-          ? `<button class="btn primary lg" data-act="cards-done">${read ? '再学一遍后继续 →' : '我已学完这些卡片 → 开始做题'}</button>`
-          : `<button class="btn primary lg" data-act="cards-done">开始做题 →</button>`}
-      </div>
+      ${!hasCards && !sectionText ? '<div class="empty">这一节没有学习卡片。</div>' : ''}
     </div>
   `;
 }
 
+/** 习题 / 章末 / 综合 / 大检测 / 错题：一次只显示一道真实内容 */
 function renderQuestionView(lv, q) {
   if (!q) {
     return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级暂时没有题目</h2><p>请检查内容格式，或导入其它课程。</p></div>`;
   }
-  const queue = ui.reviewMode ? (reviewQueue() || []) : engine.getQueue(state, course);
-  const idx = Math.max(0, queue.indexOf(q.id));
-  const section = lv.sections.find((s) => s.id === q.sectionId);
   const attempt = state.attempts[q.id];
-  const modeName = { study: '学习', wrong: '错题本', grand: '大检测', comprehensive: '全书综合检测' }[state.current.mode];
+  const readOnly = !!attempt && attempt.lastCorrect === true && ui.entry !== 'wrong';
   return `
     <div class="study-view question-view">
-      ${renderPath(questionStepText(lv, q))}
-      <div class="q-top">
-        <div class="q-tags">
-          <span class="tag type">${q.typeName}</span>
-          <span class="tag">${modeName}</span>
-          <span class="tag muted">第 ${q.number} 题</span>
-          ${section ? `<span class="tag muted">${escapeHtml(section.title)}</span>` : ''}
-        </div>
-        <div class="q-counter">${idx + 1} / ${queue.length}</div>
-      </div>
-      <div class="q-progress"><i style="width:${queue.length ? ((idx + 1) / queue.length) * 100 : 0}%"></i></div>
-      <div class="q-scroll">
-        <div class="q-content">${rich(q.content)}</div>
-        ${renderAnswerArea(q, attempt)}
-      </div>
-      <div class="q-bottom">
-        <button class="btn ghost sm" data-act="prev-q">← 上一题</button>
-        <span class="dim">${attempt ? `已练 ${attempt.count} 次` : '第一次作答'}</span>
-        <button class="btn ghost sm" data-act="next-q">下一题 →</button>
-        ${ui.reviewMode ? '<button class="btn ghost sm" data-act="exit-review">退出回顾</button>' : ''}
-      </div>
+      <div class="q-content">${rich(q.content)}</div>
+      ${renderAnswerArea(q, attempt, { readOnly })}
     </div>
   `;
 }
@@ -679,13 +588,11 @@ function shuffledOptions(q) {
   let seed = 0;
   for (let i = 0; i < key.length; i++) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
   const arr = [...q.options];
-  // 简单确定性洗牌
   for (let i = arr.length - 1; i > 0; i--) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     const j = seed % (i + 1);
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-  // 重新贴显示字母（A、B、C…）——与原始 label 无关
   return arr.map((o, i) => ({ ...o, displayLabel: String.fromCharCode(65 + i) }));
 }
 
@@ -698,22 +605,34 @@ function rightOptionTexts(q) {
   );
 }
 
-function renderAnswerArea(q, attempt) {
+function normText(t) { return String(t || '').replace(/\s+/g, ''); }
+
+/** 作答区：做过的题只读展示答案与讲解，不再出现可点的作答控件 */
+function renderAnswerArea(q, attempt, opts = {}) {
+  const readOnly = !!opts.readOnly;
   if (q.type === 'choice') {
     const multi = q.subtype === 'multi';
-    const answered = ui.feedback !== null;
-    const opts = shuffledOptions(q);
+    const optsList = shuffledOptions(q);
     const rightTexts = rightOptionTexts(q);
-    // 用户选的是显示字母 → 转成该显示位置的内容
     const selTexts = new Set(
-      ui.selected.map((L) => opts.find((o) => o.displayLabel === L)?.text || '')
-        .map((t) => String(t).replace(/\s+/g, ''))
+      ui.selected.map((L) => optsList.find((o) => o.displayLabel === L)?.text || '')
+        .map(normText)
     );
+    if (readOnly) {
+      return `<div class="options">${optsList.map((o) => {
+        const isAnswer = rightTexts.has(normText(o.text));
+        return `<div class="option ${isAnswer ? 'right' : ''}">
+          <span class="opt-label">${o.displayLabel}</span><span class="opt-text">${rich(o.text)}</span>
+          ${isAnswer ? '<span class="opt-mark">✓</span>' : ''}
+        </div>`;
+      }).join('')}</div>${opts.explanation ? `<div class="inline-explain">${rich(opts.explanation)}</div>` : ''}`;
+    }
+    const answered = ui.feedback !== null;
     return `
       <div class="options ${multi ? 'multi' : ''}">
-        ${opts.map((o) => {
-          const sel = selTexts.has(String(o.text || '').replace(/\s+/g, ''));
-          const isAnswer = rightTexts.has(String(o.text || '').replace(/\s+/g, ''));
+        ${optsList.map((o) => {
+          const sel = selTexts.has(normText(o.text));
+          const isAnswer = rightTexts.has(normText(o.text));
           let cls = 'option';
           if (answered) {
             if (isAnswer) cls += ' right';
@@ -728,6 +647,14 @@ function renderAnswerArea(q, attempt) {
       ${multi ? `<div class="multi-hint">${answered ? '已提交' : '点选/取消，4 秒后自动进入下一题'}${!answered ? ' <button class="link-btn" data-act="submit-answer">立即确认</button>' : ''}</div>` : ''}
     `;
   }
+  if (readOnly) {
+    const reference = q.criteria || q.answer || '（见解析）';
+    return `<div class="readonly-answer">
+      <div class="readonly-label">参考答案</div>
+      <div class="readonly-text">${rich(reference)}</div>
+      ${opts.explanation || q.explanation ? `<div class="inline-explain">${rich(opts.explanation || q.explanation)}</div>` : ''}
+    </div>`;
+  }
   const labels = {
     fill: '填入你的答案',
     short: '按采分点作答',
@@ -739,57 +666,90 @@ function renderAnswerArea(q, attempt) {
       <label class="answer-label">${labels[q.type] || '作答'}</label>
       <textarea id="answer-input" rows="${q.type === 'essay' ? 8 : 4}" placeholder="${labels[q.type] || '在此作答…'}" ${ui.judging ? 'disabled' : ''}>${escapeHtml(ui.answerDraft)}</textarea>
       <button class="btn primary" data-act="submit-answer" ${ui.judging ? 'disabled' : ''}>
-        ${ui.judging ? '<span class="spinner"></span> AI 判分中…' : '提交判分'}
+        ${ui.judging ? '<span class="spinner"></span> 判分中…' : '提交判分'}
       </button>
-      <div class="dim tiny">${state.settings.apiKey ? 'AI 按评分标准 / 采分点判分，判满分才算正确' : '未配置 AI Key，无法判分 · 请在「设置」中填写'}</div>
+      <div class="dim tiny">${state.settings.apiKey ? '按采分点判分，判满分才算正确' : '未配置 AI Key，无法判分 · 请在「设置」中填写'}</div>
     </div>
   `;
 }
 
+/** 反馈浮层：点卡片任意处前进（做错则原地重做），不再单独放"继续"按钮 */
 function renderFeedback(q) {
   const f = ui.feedback;
   const correct = f.correct;
   const head = correct
     ? `<div class="fb-icon ok">✓</div><div><h3>答对了${!q || q.type === 'choice' ? '' : ` · ${f.score} 分`}</h3><p>${escapeHtml(f.feedback || '保持节奏')}</p></div>`
     : `<div class="fb-icon no">✕</div><div><h3>答错了</h3><p>${escapeHtml(f.feedback || '再看一眼解析')}</p></div>`;
-
   let pointsHtml = '';
   if (f.points && f.points.length) {
     pointsHtml = `<div class="fb-points"><div class="mini-title">采分点</div>${f.points.map((p) => `
       <div class="point ${p.hit ? 'hit' : 'miss'}"><span>${p.hit ? '✓' : '✕'}</span>${escapeHtml(p.name)}</div>
     `).join('')}</div>`;
   }
-  // 显示正确答案的内容，不是字母位置——字母可打乱，内容才是知识
   const answerHtml = q && q.type === 'choice'
     ? `<div class="fb-answer">正确答案：<b>${q.answer.split('').filter((L) => /[A-F]/.test(L)).map((L) => escapeHtml(q.options.find((o) => o.label === L)?.text || L)).join(' / ')}</b></div>`
     : (q && q.criteria ? `<div class="fb-answer">评分依据：<span>${rich(q.criteria)}</span></div>` : '');
-
   const explanationHtml = f.showExplanation && q
-    ? `<div class="fb-explain" data-act="${f.retryInPlace ? 'retry-same' : 'next-after-explain'}">
-        <div class="mini-title">解析 ${f.retryInPlace ? '· 点此原地重做' : '· 点此下一题'}</div>
-        <div>${rich(q.explanation || '暂无解析')}</div>
-        ${q.source ? `<div class="source">${escapeHtml(q.source)}</div>` : ''}
-      </div>`
+    ? `<div class="fb-explain"><div class="mini-title">解析</div><div>${rich(q.explanation || '暂无解析')}</div>
+        ${q.source ? `<div class="source">${escapeHtml(q.source)}</div>` : ''}</div>`
     : '';
-
-  // 弹解析时：解析卡片本身点一下就前进（原地重做或下一题），不再单独放"下一题"按钮
-  // 用户设计：点解析直接跳下一题，不能让用户先点解析再点按钮（双重操作 = 信息阻碍）
-  const actionHtml = f.showExplanation
-    ? ''
-    : `<button class="btn primary" data-act="next-after-explain">继续 →</button>`;
-
+  const nextAct = f.retryInPlace ? 'retry-same' : 'next-after-explain';
   return `
     <div class="overlay" data-act="overlay-noop">
-      <div class="feedback-card ${correct ? 'good' : 'bad'}" data-act="overlay-noop">
+      <div class="feedback-card ${correct ? 'good' : 'bad'}" data-act="${nextAct}">
         <div class="fb-head">${head}</div>
-        ${f.removedFromWrong ? `<div class="fb-clear">🎉 清掉 1 道！错题库还剩 ${f.wrongCount} 道</div>` : ''}
+        ${f.removedFromWrong ? `<div class="fb-clear">清掉 1 道 · 错题库还剩 ${f.wrongCount} 道</div>` : ''}
         ${answerHtml}
         ${pointsHtml}
-        ${explanationHtml || (f.showExplanation ? '' : '')}
-        ${actionHtml ? `<div class="fb-actions">${actionHtml}</div>` : ''}
+        ${explanationHtml}
       </div>
     </div>
   `;
+}
+
+/** 阶段门：保留状态机所需关口，但去掉位置提示与冗余说明 */
+function renderGateView(lv) {
+  const ls = state.levelStates[lv.id];
+  const chIdx = engine.currentChapterIndex(state, course, lv.id);
+  if (ui.gate === 'chapterReview') {
+    const pending = engine.getQueue(state, course, 'chapterReview').length;
+    return `<div class="study-view gate-view"><div class="gate-card">
+      <h2>本章错题回顾</h2>
+      <button class="btn primary lg" data-act="gate-chapter-review">进入 · 剩 ${pending} 道</button>
+    </div></div>`;
+  }
+  if (ui.gate === 'comprehensive') {
+    const count = engine.consolidationQuestions(course, lv.id).length;
+    return `<div class="study-view gate-view"><div class="gate-card">
+      <h2>综合总习题</h2>
+      <button class="btn primary lg" data-act="gate-comprehensive">开始 · ${count} 题</button>
+    </div></div>`;
+  }
+  if (ui.gate === 'clearWrong') {
+    return `<div class="study-view gate-view"><div class="gate-card">
+      <h2>全书错题库</h2>
+      ${ls.wrongIds.length
+        ? `<button class="btn primary lg" data-act="gate-clear-wrong">清空 · 剩 ${ls.wrongIds.length} 道</button>`
+        : '<button class="btn primary lg" data-act="gate-grand">进入大检测</button>'}
+    </div></div>`;
+  }
+  if (ui.gate === 'grandWrong') {
+    return `<div class="study-view gate-view"><div class="gate-card">
+      <h2>大检测错题本</h2>
+      <button class="btn primary lg" data-act="gate-grand-wrong">清空 · 剩 ${ls.wrongIds.length} 道</button>
+    </div></div>`;
+  }
+  const chk = engine.checkLevelClear(state, course, lv.id);
+  const allOk = chk.chapters && chk.comprehensive && chk.wrongCleared;
+  return `<div class="study-view gate-view"><div class="gate-card">
+    <h2>大检测</h2>
+    <div class="gate-check">
+      <div class="${chk.chapters ? 'ok' : ''}">${chk.chapters ? '✓' : '○'} 章节</div>
+      <div class="${chk.comprehensive ? 'ok' : ''}">${chk.comprehensive ? '✓' : '○'} 综合</div>
+      <div class="${chk.wrongCleared ? 'ok' : ''}">${chk.wrongCleared ? '✓' : '○'} 错题库</div>
+    </div>
+    ${allOk ? '<button class="btn primary lg" data-act="gate-grand">开始</button>' : ''}
+  </div></div>`;
 }
 
 function renderLevelCleared(lv) {
@@ -799,15 +759,10 @@ function renderLevelCleared(lv) {
     <div class="center-view">
       ${confetti()}
       <div class="big-card">
-        <div class="big-icon">🏆</div>
-        <h2>${lv.name}通关！</h2>
-        <p>刷完全部题目、清空错题库、大检测全部通过。${next ? `「${next.name}」已解锁。` : '全部级别已完成，你已掌握这门学科！'}</p>
-        <div class="clear-stats">
-          <div><b>${lv.questions.length}</b><span>题目刷完</span></div>
-          <div><b>0</b><span>错题残留</span></div>
-          <div><b>100%</b><span>大检测</span></div>
-        </div>
-        ${next ? `<button class="btn primary lg" data-act="switch-level" data-level="${next.id}">进入${next.name} →</button>` : '<button class="btn primary lg" data-act="go-welcome">重新开始</button>'}
+        <div class="big-icon ok">✓</div>
+        <h2>${lv.name}通关</h2>
+        <p>${next ? `「${next.name}」已解锁。` : '全部级别已完成。'}</p>
+        ${next ? `<button class="btn primary lg" data-act="switch-level" data-level="${next.id}">进入${next.name}</button>` : '<button class="btn primary lg" data-act="go-welcome">重新开始</button>'}
       </div>
     </div>
   `;
@@ -815,22 +770,14 @@ function renderLevelCleared(lv) {
 
 function renderGrandDone(lv) {
   const check = engine.checkLevelClear(state, course, lv.id);
-  const allDone = check.studied;
-  const cleared = check.cleared;
   return `
     <div class="center-view">
       <div class="big-card">
-        <div class="big-icon">${cleared ? '🏆' : '📋'}</div>
+        <div class="big-icon">○</div>
         <h2>大检测结束</h2>
-        <p>${allDone ? '全部题目已重新过了一遍。' : '还有题目没过完，继续刷题即可。'}</p>
-        <div class="check-list big">
-          <div class="${check.chapters ? 'ok' : ''}">① 全部章节学完（卡片→例题→习题→章后→本章错题）</div>
-          <div class="${check.comprehensive ? 'ok' : ''}">② 综合总习题完成（期中→期末→补漏）</div>
-          <div class="${check.wrongCleared ? 'ok' : ''}">③ 全书错题本清空（剩 ${check.wrongCount}）</div>
-          <div class="${check.grand ? 'ok' : ''}">④ 大检测 + 大检测错题本清空（${check.studiedCount}/${check.total}）</div>
-        </div>
-        ${cleared ? `<button class="btn primary lg" data-act="show-level-cleared">查看通关成果 →</button>`
-          : `<button class="btn primary lg" data-act="resume-flow">继续流程 →</button>`}
+        ${check.cleared
+          ? '<button class="btn primary lg" data-act="show-level-cleared">查看通关成果</button>'
+          : '<button class="btn primary lg" data-act="resume-flow">继续流程</button>'}
       </div>
     </div>
   `;
@@ -838,14 +785,27 @@ function renderGrandDone(lv) {
 
 function renderSettings() {
   const s = (state && state.settings) || pendingSettings || engine.DEFAULT_SETTINGS;
+  const levelButtons = LEVELS.map((l) => {
+    const locked = state ? !engine.canAccessLevel(state, course, l.id) : (l.id !== 'primary');
+    return `<button class="btn ghost sm" data-act="switch-level" data-level="${l.id}" ${locked ? 'disabled' : ''}>${l.name}${state && state.levelId === l.id ? ' · 当前' : ''}</button>`;
+  }).join('');
   return `
     <div class="modal-mask" data-act="close-modals">
       <div class="modal" data-act="overlay-noop">
-        <div class="modal-head"><h3>AI 判题设置</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
-        <p class="dim">填空、问答、名词解释交给 AI 按采分点判分，判满分才算正确。Key 只保存在本机浏览器。</p>
-        <label>API Key<input id="set-key" type="password" value="${escapeHtml(s.apiKey)}" placeholder="sk-..."></label>
-        <label>API 地址<input id="set-base" value="${escapeHtml(s.apiBase)}" placeholder="https://api.openai.com/v1"></label>
-        <label>模型<input id="set-model" value="${escapeHtml(s.model)}" placeholder="gpt-4o-mini"></label>
+        <div class="modal-head"><h3>设置</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
+        <div class="settings-block">
+          <div class="settings-label">学习级别</div>
+          <div class="settings-levels">${levelButtons}</div>
+        </div>
+        <div class="settings-block">
+          <div class="settings-label">AI 判题（填空 / 问答 / 名词解释）</div>
+          <label>API Key<input id="set-key" type="password" value="${escapeHtml(s.apiKey)}" placeholder="sk-..."></label>
+          <label>API 地址<input id="set-base" value="${escapeHtml(s.apiBase)}" placeholder="https://api.openai.com/v1"></label>
+          <label>模型<input id="set-model" value="${escapeHtml(s.model)}" placeholder="gpt-4o-mini"></label>
+        </div>
+        <div class="settings-block">
+          <button class="btn ghost sm" data-act="reset-progress">重置本课程进度</button>
+        </div>
         <button class="btn primary" data-act="save-settings">保存设置</button>
       </div>
     </div>
@@ -857,7 +817,7 @@ function renderImport() {
     <div class="modal-mask" data-act="close-modals">
       <div class="modal" data-act="overlay-noop">
         <div class="modal-head"><h3>导入 Markdown 课程</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
-        <p class="dim">导入按「Prompt文档.md」格式生成的内容：# 级别 / ## 章节与题目 / ### 学习卡片 / --- 分隔题目。课程会被保存为一个独立文件，同名覆盖会重置该课程进度，其它课程不受影响。</p>
+        <p class="dim">导入按「Prompt文档.md」格式生成的内容：# 级别 / ## 章节与题目 / ### 学习卡片 / --- 分隔题目。同名覆盖会重置该课程进度，其它课程不受影响。</p>
         <label class="file-label">选择 .md 文件<input type="file" id="md-file" accept=".md,.txt,.markdown"></label>
         <div class="modal-actions">
           <button class="btn ghost" data-act="copy-prompt">复制内容生成 Prompt</button>
@@ -873,8 +833,8 @@ function renderCourses() {
   return `
     <div class="modal-mask" data-act="close-modals">
       <div class="modal" data-act="overlay-noop">
-        <div class="modal-head"><h3>课程管理</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
-        <p class="dim">存储位置：${fsMode ? '本地磁盘 · 学习数据目录' : '浏览器本地存储（降级模式）'}。每门课程有独立的 .md 与 .progress.json 文件。</p>
+        <div class="modal-head"><h3>切换 / 管理课程</h3><button class="icon-btn" data-act="close-modals">✕</button></div>
+        <p class="dim">存储位置：${fsMode ? '本地磁盘 · 学习数据目录' : '浏览器本地存储（降级模式）'}。</p>
         <div class="course-manage-list">
           ${courses.length ? courses.map((k) => `
             <div class="course-manage-row ${k === courseKey ? 'active' : ''}">
@@ -892,12 +852,11 @@ function renderCourses() {
 }
 
 function renderCelebration() {
-  return `${confetti()}<div class="toast celebrate">错题库已清空！漂亮 🎉</div>`;
+  return `${confetti()}<div class="toast celebrate">错题库已清空</div>`;
 }
 
 /* ---------------- 交互 ---------------- */
 
-/** 反馈浮层用的当前题：例题作答时用合成题，其余用题库题 */
 function currentQuestion() {
   if (ui.view === 'example') return ui.exampleQ;
   return state.current.qid ? findQuestion(course, state.current.qid) : null;
@@ -907,7 +866,6 @@ function currentQ() {
   return state.current.qid ? findQuestion(course, state.current.qid) : null;
 }
 
-/** 章节索引：某节属于第几章（章或章末都算） */
 function chapterIndexForSection(lv, sectionId) {
   const chs = engine.chapterSections(course, lv.id);
   for (let i = 0; i < chs.length; i++) {
@@ -917,7 +875,6 @@ function chapterIndexForSection(lv, sectionId) {
   return -1;
 }
 
-/** 回顾已完成章节时用的本地队列（不影响 state.current） */
 function reviewQueue() {
   if (!ui.reviewMode || ui.reviewChapterIdx == null) return null;
   const lv = course.levels.find((l) => l.id === state.levelId);
@@ -935,11 +892,64 @@ function goToQuestion(id) {
   if (q && q.cardId) ui.cardId = q.cardId;
   if (q && q.sectionId) ui.sectionId = q.sectionId;
   state.current.qid = id || null;
+  syncActive(id, q ? q.cardId : null);
   engine.saveState(state);
   render();
 }
 
-/* ---------------- 严格顺序的流程推进 ---------------- */
+/** 流程条小节点 → 内容区跳到对应内容；做过的内容只读，不重做 */
+function showSub(sub, stageId) {
+  if (!sub) return;
+  clearTimers();
+  ui.feedback = null;
+  ui.answerDraft = '';
+  ui.selected = [];
+  ui.judging = false;
+  ui.reviewMode = false;
+  ui.reviewChapterIdx = null;
+  ui.entry = 'chapters';
+  ui.activeStageId = stageId || ui.activeStageId;
+  ui.activeSubId = sub.id;
+  const stage = buildFlow().find((s) => s.id === ui.activeStageId);
+  if (stage && typeof stage.chapterIdx === 'number') state.current.chapterIdx = stage.chapterIdx;
+  state.current.mode = 'study';
+  if (sub.kind === 'card') {
+    ui.cardId = sub.cardId;
+    ui.view = 'card';
+    ui.exampleQ = null;
+    state.current.qid = null;
+  } else if (sub.kind === 'example') {
+    const card = engine.cardById(course, sub.cardId);
+    ui.exampleQ = card ? engine.parseCardExample(card) : null;
+    ui.cardId = sub.cardId;
+    ui.view = 'example';
+    state.current.qid = sub.qid;
+  } else {
+    ui.view = 'question';
+    state.current.qid = sub.qid;
+  }
+  engine.saveState(state);
+  render();
+}
+
+/** 独立进入错题库清错，随时可进 */
+function openWrongBank() {
+  engine.switchMode(state, 'wrong');
+  ui.stage = 'clearWrong';
+  ui.feedback = null;
+  ui.reviewMode = false;
+  ui.reviewChapterIdx = null;
+  const qids = engine.getQueue(state, course, 'wrong');
+  if (qids.length) {
+    goToQuestion(qids[0]);
+  } else {
+    state.current.qid = null;
+    ui.view = 'wrongEmpty';
+    render();
+  }
+}
+
+/* ---------------- 严格顺序的流程推进（调用 engine，逻辑未改） ---------------- */
 
 function showCard(card) {
   ui.cardId = card.id;
@@ -948,10 +958,10 @@ function showCard(card) {
   ui.view = 'card';
   ui.feedback = null;
   ui.exampleQ = null;
+  syncActive(null, card.id);
   render();
 }
 
-/** 卡片学完（含例题）→ 进入本卡习题；回顾模式不改进度 */
 function finishCardLearn(card) {
   if (!ui.reviewMode) {
     engine.markCardRead(state, card.id);
@@ -977,7 +987,6 @@ function finishCardLearn(card) {
   goToQuestion(firstQ.id);
 }
 
-/** 本章结束：若有本章错题先进回顾关，否则直接完成本章 */
 function enterChapterReviewOrComplete(chIdx) {
   if (engine.getQueue(state, course, 'chapterReview').length) {
     ui.stage = 'chapters'; ui.gate = 'chapterReview'; ui.view = 'gate';
@@ -986,7 +995,6 @@ function enterChapterReviewOrComplete(chIdx) {
   completeChapterAndAdvance(chIdx);
 }
 
-/** 本章完成 → 解锁下一章；全部章节完成 → 综合总习题 */
 function completeChapterAndAdvance(chIdx) {
   engine.markChapterDone(state, course, chIdx);
   const chs = engine.chapterSections(course, state.levelId);
@@ -1005,12 +1013,10 @@ function completeChapterAndAdvance(chIdx) {
 
 function exitReview() {
   ui.feedback = null; ui.exampleQ = null;
-  // 回到流程中当前该做的一步（可能已到综合题/清错题等后续环节）
   resumeFlow();
   showToast('已返回学习流程');
 }
 
-/** 定位到当前该做的一步——不做成并列菜单，不能跳过 */
 function resumeFlow() {
   const lv = course.levels.find((l) => l.id === state.levelId);
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.feedback = null;
@@ -1058,7 +1064,6 @@ function goNext() {
   const idx = queue.indexOf(q.id);
   const next = idx >= 0 ? queue[idx + 1] : null;
   if (next) {
-    // 跨过卡片边界时先展示下一张卡片，不直接甩题
     if (mode === 'study') {
       const nextQ = findQuestion(course, next);
       if (nextQ && nextQ.cardId && nextQ.cardId !== q.cardId) {
@@ -1069,7 +1074,6 @@ function goNext() {
     goToQuestion(next);
     return;
   }
-  // 当前队列走到尽头 → 进入下一关，绝不平行跳转
   if (mode === 'study') {
     const chIdx = engine.currentChapterIndex(state, course, state.levelId);
     if (!engine.chapterStudyComplete(state, course, state.levelId, chIdx)) {
@@ -1105,19 +1109,10 @@ function goNext() {
     ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
     ui.feedback = null; render(); return;
   }
-  // wrong 模式：全书错题清空后进入大检测门
   const ls = state.levelStates[state.levelId];
   if (ls.wrongIds.length === 0) { ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate'; }
   else { ui.view = 'section'; }
   ui.feedback = null; render();
-}
-
-function goPrev() {
-  const q = currentQ();
-  if (!q) return;
-  const queue = ui.reviewMode ? (reviewQueue() || []) : engine.getQueue(state, course);
-  const idx = queue.indexOf(q.id);
-  if (idx > 0) goToQuestion(queue[idx - 1]);
 }
 
 async function submitAnswer(manual = false) {
@@ -1127,7 +1122,6 @@ async function submitAnswer(manual = false) {
 
   let answer;
   if (q.type === 'choice') {
-    // 传选项的「内容」而不是字母——字母只是位置，可以打乱；判分只认内容
     if (!ui.selected.length) {
       showToast('先选一个答案', 'warn');
       return;
@@ -1153,7 +1147,6 @@ async function submitAnswer(manual = false) {
   const isExample = ui.view === 'example';
   let result;
   if (isExample) {
-    // 例题：合成题不在题库里，单独落库；回顾模式只判分不写进度
     result = ui.reviewMode
       ? {
           correct: evaluation.correct === true,
@@ -1180,8 +1173,6 @@ async function submitAnswer(manual = false) {
     render();
     setTimeout(() => { ui.celebrate = false; render(); }, 2400);
   }
-
-  // 答对且不弹解析：信息流自动前进（例题做对也自动进入本卡习题）
   if (result.correct && !result.showExplanation) {
     ui.advanceTimer = setTimeout(() => {
       if (ui.feedback) goNext();
@@ -1189,15 +1180,12 @@ async function submitAnswer(manual = false) {
   }
 }
 
-function openCardQuestions(qid) {
-  goToQuestion(qid);
-}
-
 function resetProgress() {
   if (!window.confirm('确定重置本课程的刷进度、错题和大检测记录吗？此操作不可撤销。')) return;
   state = engine.resetProgress(course, courseKey);
   ui.feedback = null;
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.exampleQ = null;
+  ui.entry = 'chapters'; ui.chapterExpanded = false;
   const first = course.levels[0];
   state.current = { mode: 'study', qid: null, index: 0, chapterIdx: 0 };
   const firstCard = engine.firstLevelCard(course, first.id);
@@ -1205,7 +1193,8 @@ function resetProgress() {
     ui.cardId = firstCard.id;
     ui.sectionId = firstCard.sectionId;
     ui.cardStep = 'learn'; ui.stage = 'chapters'; ui.gate = null;
-    ui.view = 'card'; // 重置后回到学习流程第一步：先学第一张卡片
+    ui.view = 'card';
+    syncActive(null, firstCard.id);
   } else {
     const sec = first.sections.find((s) => s.type === 'overview') || first.sections[0];
     ui.sectionId = sec ? sec.id : null;
@@ -1307,26 +1296,28 @@ root.addEventListener('click', (e) => {
   if (act === 'switch-level') {
     const ok = engine.switchLevel(state, course, el.dataset.level);
     if (!ok) { showToast('先完成上一级才能解锁', 'warn'); return; }
+    ui.settingsOpen = false;
     ui.feedback = null;
     const lv = course.levels.find((l) => l.id === state.levelId);
     const firstCard = engine.firstLevelCard(course, lv.id);
-    ui.stage = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
+    ui.stage = 'chapters'; ui.entry = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
+    ui.chapterExpanded = false; ui.activeStageId = null; ui.activeSubId = null;
     if (firstCard) {
       ui.cardId = firstCard.id;
       ui.sectionId = firstCard.sectionId;
       ui.view = 'card';
+      syncActive(null, firstCard.id);
     } else {
       const sec = lv.sections.find((s) => s.type === 'overview' || s.type === 'logic') || lv.sections[0];
       ui.sectionId = sec ? sec.id : null;
       ui.view = 'question';
+      state.current.qid = lv.questions[0]?.id || null;
     }
-    state.current.qid = lv.questions[0]?.id || null;
     render();
     return;
   }
 
   if (act === 'switch-mode') {
-    // 不是并列入口：一律回到当前该做的一步，不能跳过任何环节
     showToast('请按学习流程前进，不能跳过任意一步', 'warn');
     resumeFlow();
     return;
@@ -1334,14 +1325,50 @@ root.addEventListener('click', (e) => {
 
   if (act === 'resume-flow') { resumeFlow(); return; }
 
+  if (act === 'toggle-chapters') { ui.chapterExpanded = !ui.chapterExpanded; render(); return; }
+  if (act === 'expand-chapters') { ui.chapterExpanded = true; render(); return; }
+
+  if (act === 'entry') {
+    const key = el.dataset.entry;
+    ui.entry = key;
+    if (key === 'chapters') {
+      resumeFlow();
+    } else if (key === 'grand') {
+      const ls = state.levelStates[state.levelId];
+      ui.stage = ls.grandDone ? 'grandWrong' : 'grand';
+      ui.gate = ui.stage; ui.view = 'gate'; ui.feedback = null; render();
+    } else if (key === 'wrong') {
+      openWrongBank();
+    }
+    return;
+  }
+
+  if (act === 'flow-stage') {
+    const stage = buildFlow().find((s) => s.id === el.dataset.stage);
+    if (!stage) return;
+    ui.activeStageId = stage.id;
+    showSub(stage.subs[0], stage.id);
+    return;
+  }
+
+  if (act === 'flow-sub') {
+    const stages = buildFlow();
+    const stage = stages.find((s) => s.id === el.dataset.stage);
+    if (!stage) return;
+    const sub = stage.subs.find((x) => x.id === el.dataset.sub);
+    if (!sub) return;
+    showSub(sub, stage.id);
+    return;
+  }
+
   if (act === 'open-chapter') {
     const idx = Number(el.dataset.chapter);
     const lv = course.levels.find((l) => l.id === state.levelId);
     if (!engine.isChapterUnlocked(state, course, lv.id, idx)) {
       showToast('先完成上一章，才能解锁本章', 'warn'); return;
     }
+    ui.chapterExpanded = false;
     if (engine.isChapterDone(state, course, lv.id, idx)) {
-      // 已完成章节可反复回顾：不重置完成状态、不改错题
       ui.reviewMode = true; ui.reviewChapterIdx = idx;
       ui.feedback = null; ui.exampleQ = null;
       const ch = engine.chapterSections(course, lv.id)[idx];
@@ -1349,14 +1376,15 @@ root.addEventListener('click', (e) => {
       if (card) {
         ui.cardId = card.id; ui.sectionId = card.sectionId;
         ui.cardStep = 'learn'; ui.view = 'card';
+        syncActive(null, card.id);
       } else {
         state.current.qid = engine.chapterQuestions(course, lv.id, idx)[0]?.id || null;
         ui.view = 'question';
+        syncActive(state.current.qid, null);
       }
       showToast('正在回顾已完成的章节（不影响进度）');
       render(); return;
     }
-    // 未完成的章：切过去继续正常流程
     ui.reviewMode = false; ui.reviewChapterIdx = null;
     state.current.chapterIdx = idx;
     engine.switchMode(state, 'study');
@@ -1370,38 +1398,6 @@ root.addEventListener('click', (e) => {
 
   if (act === 'exit-review') { exitReview(); return; }
 
-  if (act === 'open-section') {
-    const lvNow = course.levels.find((l) => l.id === state.levelId);
-    const secChIdx = chapterIndexForSection(lvNow, el.dataset.section);
-    if (secChIdx >= 0 && !engine.isChapterUnlocked(state, course, lvNow.id, secChIdx)) {
-      showToast('先完成上一章，才能解锁本章', 'warn'); return;
-    }
-    ui.sectionId = el.dataset.section;
-    ui.feedback = null;
-    ui.reviewMode = false; ui.reviewChapterIdx = null;
-    ui.stage = 'chapters'; ui.cardStep = 'learn'; ui.gate = null;
-    const secNow = lvNow?.sections.find((s) => s.id === ui.sectionId);
-    const firstCard = secNow ? engine.sectionCards(course, lvNow.id, secNow.id)[0] : null;
-    if (firstCard) {
-      ui.cardId = firstCard.id;
-      ui.view = 'card';
-    } else {
-      ui.view = 'cards'; // 无卡片的节（章末/综合）直接看题目入口
-      const firstQ = lvNow?.questions.find((q) => q.sectionId === ui.sectionId);
-      if (firstQ) state.current.qid = firstQ.id;
-    }
-    render();
-    return;
-  }
-
-  if (act === 'show-outline') {
-    ui.view = 'section';
-    ui.feedback = null;
-    render();
-    return;
-  }
-
-  // 卡片内第 2 步：真正做这道例题（做对才进本卡习题）
   if (act === 'card-example') {
     const lv = course.levels.find((l) => l.id === state.levelId);
     const card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
@@ -1411,11 +1407,11 @@ root.addEventListener('click', (e) => {
     ui.cardStep = 'example';
     ui.view = 'example';
     ui.feedback = null; ui.selected = []; ui.answerDraft = '';
+    syncActive(ex.id, card.id);
     render();
     return;
   }
 
-  // 本章错题回顾：做错的题重做，做对才移出
   if (act === 'gate-chapter-review') {
     const chIdx = engine.currentChapterIndex(state, course, state.levelId);
     if (!engine.chapterStudyComplete(state, course, state.levelId, chIdx)) {
@@ -1425,14 +1421,12 @@ root.addEventListener('click', (e) => {
     ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
     const qids = engine.getQueue(state, course, 'chapterReview');
     if (!qids.length) {
-      const chIdx = engine.currentChapterIndex(state, course, state.levelId);
-      completeChapterAndAdvance(chIdx); return;
+      completeChapterAndAdvance(engine.currentChapterIndex(state, course, state.levelId)); return;
     }
     goToQuestion(qids[0]);
     return;
   }
 
-  // 全书综合总习题：各章走完后的独立一环
   if (act === 'gate-comprehensive') {
     if (!engine.chaptersAllDone(state, course)) { showToast('先把所有章节走完才能做综合题', 'warn'); resumeFlow(); return; }
     engine.switchMode(state, 'comprehensive');
@@ -1443,7 +1437,6 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 清错题库：全书错题清空后才能进入大检测
   if (act === 'gate-clear-wrong') {
     if (!engine.isComprehensiveDone(state, course)) { showToast('先完成综合总习题', 'warn'); resumeFlow(); return; }
     engine.switchMode(state, 'wrong');
@@ -1454,7 +1447,6 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 大检测：全书最后一遍纯做题（前置全部满足才放行）
   if (act === 'gate-grand') {
     const chk = engine.checkLevelClear(state, course);
     if (!engine.chaptersAllDone(state, course) || !engine.isComprehensiveDone(state, course) || !chk.wrongCleared) {
@@ -1468,7 +1460,6 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 大检测错题本：清空后才解锁下一级
   if (act === 'gate-grand-wrong') {
     if (!state.levelStates[state.levelId].grandDone) { showToast('先完成大检测作答', 'warn'); resumeFlow(); return; }
     engine.switchMode(state, 'grandWrong');
@@ -1483,7 +1474,6 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 卡片学完 → 进入这张卡片自己的习题（例题已做对）
   if (act === 'card-done') {
     const lv = course.levels.find((l) => l.id === state.levelId);
     const card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
@@ -1493,15 +1483,11 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  // 旧格式回退：整节卡片学完 → 进入该节题目
   if (act === 'cards-done') {
     if (ui.sectionId) engine.markCardsRead(state, ui.sectionId);
     engine.switchMode(state, 'study');
     const lv = course.levels.find((l) => l.id === state.levelId);
-    const sec = lv.sections.find((s) => s.id === ui.sectionId);
-    // 从当前节的第一题开始（不是全书第一题）
-    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId)
-      || lv.questions[0];
+    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
     state.current.qid = firstQ ? firstQ.id : null;
     ui.view = 'question';
     ui.feedback = null;
@@ -1513,7 +1499,6 @@ root.addEventListener('click', (e) => {
     engine.switchMode(state, 'study');
     const lv = course.levels.find((l) => l.id === state.levelId);
     const sec = lv.sections.find((s) => s.id === ui.sectionId);
-    // 若当前节卡片没学完，先回卡片页（流程不能跳过）
     if (sec && engine.sectionHasCards(course, state.levelId, sec.id) && !engine.areCardsRead(state, sec.id)) {
       ui.view = 'cards';
       showToast('先学完本节知识卡片，再开始做题', 'warn');
@@ -1527,9 +1512,7 @@ root.addEventListener('click', (e) => {
     return;
   }
 
-  if (act === 'jump-q') { openCardQuestions(el.dataset.qid); return; }
-  if (act === 'prev-q') { goPrev(); return; }
-  if (act === 'next-q') { goNext(); return; }
+  if (act === 'jump-q') { goToQuestion(el.dataset.qid); return; }
   if (act === 'next-after-explain') { goNext(); return; }
   if (act === 'retry-same') {
     ui.feedback = null;
@@ -1579,7 +1562,6 @@ root.addEventListener('change', (e) => {
 
 /* ---------------- 启动 ---------------- */
 
-// 全局错误兜底：任何未捕获错误都显示在页面上，绝不留白屏
 window.addEventListener('error', (e) => {
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;background:#fff0f0;color:#b00;padding:10px 14px;font:13px monospace;z-index:99999;border-top:2px solid #b00;max-height:35vh;overflow:auto;';
@@ -1607,7 +1589,6 @@ function safeRender() {
 (async function boot() {
   await store.init();
   courses = await store.listCourses();
-  // 有磁盘目录（或处于降级模式）时，自动恢复上次课程；否则停在欢迎页引导选目录
   if (!store.isFsSupported() || store.hasDirectory()) {
     const last = await store.getLastCourse();
     const key = last && courses.includes(last) ? last : courses[0];

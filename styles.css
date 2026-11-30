@@ -266,9 +266,12 @@ button { cursor: pointer; }
 .content {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
   padding: 16px 20px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+.content::-webkit-scrollbar { display: none; }
 .study-view {
   background: var(--paper);
   border-radius: var(--radius);

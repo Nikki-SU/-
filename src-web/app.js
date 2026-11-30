@@ -980,6 +980,34 @@ function showSub(sub, stageId) {
   render();
 }
 
+/** 与流程条小节点完全一致的内容块序列：卡片 → 例题 → 该卡习题 → 下一卡 → 章末 */
+function flowSteps() {
+  return buildFlow().flatMap((stage) => stage.subs.map((sub) => ({ sub, stageId: stage.id })));
+}
+
+/**
+ * 内容区翻页：delta=-1 上一个内容块，delta=1 下一个内容块。
+ * 复用流程条的 showSub，因此跳回去的题仍按既有 lastCorrect 规则只读，不重做。
+ * 只在「章节学习」流程内生效，错题库/大检测/浮层打开时不接管。
+ */
+function nudgeContent(delta) {
+  if (!course || !state || ui.feedback || ui.judging) return;
+  if (ui.settingsOpen || ui.importOpen || ui.coursesOpen) return;
+  if (ui.entry !== 'chapters' || state.current.mode !== 'study') return;
+  if (!['card', 'example', 'question'].includes(ui.view)) return;
+  const steps = flowSteps();
+  if (!steps.length) return;
+  let idx = -1;
+  if (ui.view === 'example') idx = steps.findIndex((x) => x.sub.kind === 'example' && x.sub.cardId === ui.cardId);
+  else if (ui.view === 'card') idx = steps.findIndex((x) => x.sub.kind === 'card' && x.sub.cardId === ui.cardId);
+  else idx = steps.findIndex((x) => x.sub.qid === state.current.qid);
+  if (idx < 0) idx = steps.findIndex((x) => x.sub.id === ui.activeSubId);
+  if (idx < 0) return;
+  const target = steps[idx + delta];
+  if (!target) return;
+  showSub(target.sub, target.stageId);
+}
+
 /** 独立进入错题库清错，随时可进 */
 function openWrongBank() {
   engine.switchMode(state, 'wrong');
@@ -1252,7 +1280,26 @@ function resetProgress() {
   showToast('进度已重置，请从卡片重新学起');
 }
 
+// 触屏翻页后浏览器还会补发一次 click，用时间戳去重，避免连翻两页
+let lastTouchNav = 0;
+const NAV_EXCLUDE = 'button, input, textarea, select, a, label, [data-act], .overlay, .feedback-card';
+
+/** 判断落点是否在内容区的可翻页空白处，并返回左/右半区方向 */
+function contentNavSide(target, clientX) {
+  if (!target || typeof target.closest !== 'function') return 0;
+  const contentEl = target.closest('#content');
+  if (!contentEl || target.closest(NAV_EXCLUDE)) return 0;
+  const rect = contentEl.getBoundingClientRect();
+  if (!rect || !rect.width) return 0;
+  return clientX < rect.left + rect.width / 2 ? -1 : 1;
+}
+
 root.addEventListener('click', (e) => {
+  // 内容区本身可点：左半区上一块、右半区下一块，不渲染任何大按钮
+  if (Date.now() - lastTouchNav > 700) {
+    const side = contentNavSide(e.target, e.clientX);
+    if (side) { nudgeContent(side); return; }
+  }
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act;
@@ -1602,6 +1649,33 @@ root.addEventListener('input', (e) => {
     const blanks = root.querySelectorAll('.fill-blank-input');
     ui.answerDraft = Array.from(blanks).map((el) => el.value).join('；');
   }
+});
+
+/** 触屏：原生 touch 事件翻页，随后补发的 click 由 lastTouchNav 去重 */
+root.addEventListener('touchend', (e) => {
+  const t = e.changedTouches && e.changedTouches[0];
+  if (!t) return;
+  const target = typeof document.elementFromPoint === 'function'
+    ? document.elementFromPoint(t.clientX, t.clientY)
+    : e.target;
+  const side = contentNavSide(target, t.clientX);
+  if (!side) return;
+  lastTouchNav = Date.now();
+  nudgeContent(side);
+}, { passive: true });
+
+/** 物理按键：← 上一块 / → 下一块；输入框聚焦时不接管，避免打字时光标乱跳 */
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const t = e.target;
+  if (t) {
+    if (t.isContentEditable) return;
+    if (typeof t.closest === 'function' && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+  }
+  if (!course || !state) return;
+  e.preventDefault();
+  nudgeContent(e.key === 'ArrowLeft' ? -1 : 1);
 });
 
 root.addEventListener('change', (e) => {

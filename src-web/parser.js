@@ -21,6 +21,21 @@ const TYPE_NAME = {
 
 export { TYPE_NAME };
 
+/**
+ * 数出题干里的空位数。
+ * 兼容 ____（4 个及以上半角下划线）、＿＿＿＿（全角下划线）、
+ * [ ] / ［ ］ /（ ）/ ( ) / 【 】 这类括号空。
+ * 括号空先整体替换掉，避免 [____] 里的下划线被重复计数。
+ */
+export function countBlanks(content) {
+  const text = String(content || '');
+  const bracketRe = /[\[［（(【]\s*(?:[＿_]{2,}|\s+)\s*[\]］）)】]/g;
+  const brackets = text.match(bracketRe) || [];
+  const rest = text.replace(bracketRe, ' ');
+  const underscores = rest.match(/(?:_{4,}|＿{2,})/g) || [];
+  return brackets.length + underscores.length;
+}
+
 /** 把「本级别题型」声明文本映射为内部题型集合 */
 export function parseDeclaredTypes(line) {
   if (!line) return null;

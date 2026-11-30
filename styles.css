@@ -339,6 +339,17 @@ button { cursor: pointer; }
 }
 .text-answer textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
 .text-answer .btn { align-self: flex-start; }
+/* 多空填空：每个空一个独立输入框 */
+.fill-blanks { display: flex; flex-direction: column; gap: 10px; }
+.fill-blank { display: flex; align-items: center; gap: 12px; }
+.fill-blank-no { flex: none; min-width: 52px; font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.fill-blank-input {
+  flex: 1; min-width: 0; border: 1.5px solid var(--line); border-radius: 13px;
+  padding: 12px 14px; font-size: 15px; line-height: 1.6; color: var(--ink); outline: none;
+  background: #fff; transition: border-color .15s, box-shadow .15s;
+}
+.fill-blank-input:focus { border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+.fill-blank-input:disabled { background: var(--bg-soft, #f5f5f5); }
 .spinner {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
@@ -371,12 +382,14 @@ button { cursor: pointer; }
 }
 .feedback-card.good { border-top: 5px solid var(--ok); }
 .feedback-card.bad { border-top: 5px solid var(--no); }
+.feedback-card.partial { border-top: 5px solid var(--half); }
 .fb-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
 .fb-head h3 { margin: 0 0 4px; font-size: 21px; }
 .fb-head p { margin: 0; color: var(--dim); font-size: 13px; }
 .fb-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; font-size: 22px; font-weight: 700; flex: none; }
 .fb-icon.ok { background: var(--ok-soft); color: var(--ok); }
 .fb-icon.no { background: var(--no-soft); color: var(--no); }
+.fb-icon.half { background: rgba(245, 158, 11, .16); color: var(--half); }
 .fb-clear {
   background: linear-gradient(135deg, #16a34a, #4ade80); color: #fff;
   border-radius: 12px; padding: 12px 16px; font-weight: 700; font-size: 14px;

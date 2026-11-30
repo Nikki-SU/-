@@ -3,7 +3,7 @@
  * UI 只负责呈现与导航；学习流程状态机全部在 engine.js，这里不复制任何流程判断。
  */
 
-import { parseCourse, LEVELS, findQuestion } from './parser.js';
+import { parseCourse, LEVELS, findQuestion, countBlanks } from './parser.js';
 import * as engine from './engine.js';
 import * as store from './fsstore.js';
 import { DEMO_MARKDOWN } from './demo-content.js';
@@ -349,6 +349,11 @@ function render() {
     ta.value = ui.answerDraft;
     ta.selectionStart = ta.selectionEnd = ta.value.length;
   }
+  const blanks = root.querySelectorAll('.fill-blank-input');
+  if (blanks.length) {
+    const parts = draftParts(ui.answerDraft, blanks.length);
+    blanks.forEach((el, i) => { el.value = parts[i] || ''; });
+  }
 }
 
 function renderWelcome() {
@@ -610,6 +615,17 @@ function rightOptionTexts(q) {
 
 function normText(t) { return String(t || '').replace(/\s+/g, ''); }
 
+/** 多空题的空数（只认 fill 题型，其它题型始终走原单输入框） */
+function fillBlankCount(q) {
+  return q && q.type === 'fill' ? countBlanks(q.content) : 0;
+}
+
+/** 把合并存储的作答草稿拆回各空；草稿以「；」分隔，与提交时保持一致 */
+function draftParts(draft, n) {
+  const arr = String(draft || '').split(/[；;]/);
+  return Array.from({ length: n }, (_, i) => arr[i] || '');
+}
+
 /** 作答区：做过的题只读展示答案与讲解，不再出现可点的作答控件 */
 function renderAnswerArea(q, attempt, opts = {}) {
   const readOnly = !!opts.readOnly;
@@ -664,6 +680,31 @@ function renderAnswerArea(q, attempt, opts = {}) {
     essay: '展开论述（采分点 + 充分展开）',
     term: '写出这个名词的解释',
   };
+  const hint = state.settings.apiKey
+    ? '按采分点判分，判满分才算正确'
+    : '未配置 AI Key，无法判分 · 请在「设置」中填写';
+  const blankCount = fillBlankCount(q);
+  if (blankCount >= 2) {
+    const parts = draftParts(ui.answerDraft, blankCount);
+    return `
+    <div class="text-answer fill-multi">
+      <label class="answer-label">填入你的答案 · 共 ${blankCount} 空</label>
+      <div class="fill-blanks">
+        ${parts.map((v, i) => `
+          <div class="fill-blank">
+            <span class="fill-blank-no">第 ${i + 1} 空</span>
+            <input class="fill-blank-input" data-blank="${i}" type="text" autocomplete="off"
+              placeholder="第 ${i + 1} 空答案" value="${escapeHtml(v)}" ${ui.judging ? 'disabled' : ''}>
+          </div>
+        `).join('')}
+      </div>
+      <button class="btn primary" data-act="submit-answer" ${ui.judging ? 'disabled' : ''}>
+        ${ui.judging ? '<span class="spinner"></span> 判分中…' : '提交判分'}
+      </button>
+      <div class="dim tiny">${hint} · 每空单独判分</div>
+    </div>
+  `;
+  }
   return `
     <div class="text-answer">
       <label class="answer-label">${labels[q.type] || '作答'}</label>
@@ -680,9 +721,13 @@ function renderAnswerArea(q, attempt, opts = {}) {
 function renderFeedback(q) {
   const f = ui.feedback;
   const correct = f.correct;
+  // 多空填空只对了一部分：黄色提示，便于区分「全错」与「漏了一空」
+  const partial = !correct && fillBlankCount(q) >= 2 && (f.score || 0) > 0;
   const head = correct
     ? `<div class="fb-icon ok">✓</div><div><h3>答对了${!q || q.type === 'choice' ? '' : ` · ${f.score} 分`}</h3><p>${escapeHtml(f.feedback || '保持节奏')}</p></div>`
-    : `<div class="fb-icon no">✕</div><div><h3>答错了</h3><p>${escapeHtml(f.feedback || '再看一眼解析')}</p></div>`;
+    : partial
+      ? `<div class="fb-icon half">◐</div><div><h3>答对一部分 · ${f.score} 分</h3><p>${escapeHtml(f.feedback || '还有空没填对')}</p></div>`
+      : `<div class="fb-icon no">✕</div><div><h3>答错了</h3><p>${escapeHtml(f.feedback || '再看一眼解析')}</p></div>`;
   let pointsHtml = '';
   if (f.points && f.points.length) {
     pointsHtml = `<div class="fb-points"><div class="mini-title">采分点</div>${f.points.map((p) => `
@@ -699,7 +744,7 @@ function renderFeedback(q) {
   const nextAct = f.retryInPlace ? 'retry-same' : 'next-after-explain';
   return `
     <div class="overlay" data-act="overlay-noop">
-      <div class="feedback-card ${correct ? 'good' : 'bad'}" data-act="${nextAct}">
+      <div class="feedback-card ${correct ? 'good' : (partial ? 'partial' : 'bad')}" data-act="${nextAct}">
         <div class="fb-head">${head}</div>
         ${f.removedFromWrong ? `<div class="fb-clear">清掉 1 道 · 错题库还剩 ${f.wrongCount} 道</div>` : ''}
         ${answerHtml}
@@ -1550,7 +1595,13 @@ root.addEventListener('click', (e) => {
 });
 
 root.addEventListener('input', (e) => {
-  if (e.target.id === 'answer-input') ui.answerDraft = e.target.value;
+  if (e.target.id === 'answer-input') {
+    ui.answerDraft = e.target.value;
+  } else if (e.target.matches('.fill-blank-input')) {
+    // 每空独立输入，草稿仍按「；」合并，提交/判卷/错题流程完全复用
+    const blanks = root.querySelectorAll('.fill-blank-input');
+    ui.answerDraft = Array.from(blanks).map((el) => el.value).join('；');
+  }
 });
 
 root.addEventListener('change', (e) => {

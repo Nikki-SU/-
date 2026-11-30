@@ -4,7 +4,7 @@
  * 题号来自内容本身，任何移出/重排都不改变题号。
  */
 
-import { findQuestion } from './parser.js';
+import { findQuestion, countBlanks } from './parser.js';
 import * as store from './fsstore.js';
 
 export const DEFAULT_SETTINGS = {
@@ -30,6 +30,7 @@ JSON 字段与类型必须完全一致：
 6. points 数组必须覆盖题目给出的每一个采分点/评分条目，name 用该条目原文。
 7. 用户答案为空、答非所问时 score=0，full=false。
 8. 只判分，不改题目、不补充知识点。
+9. 多空填空题：按题目给出的空数逐空判分，每空一项 point、name 用该空采分点原文；部分空命中时按命中比例给分且 full=false，全部命中才满分。
 
 现在开始判分。`;
 
@@ -652,12 +653,39 @@ export async function evaluateAnswer(question, answer, settings) {
 
   const criteriaLabel = question.type === 'fill' ? '评分标准' : '采分点';
   const typeName = question.typeName || '题目';
+  let criteriaText = question.criteria || '（未提供）';
+  let answerText = answer || '';
+  let judgeHint = '';
+
+  // 多空填空：把「；」合并的答案拆回各空，和用户看到的输入框一一对应
+  if (question.type === 'fill') {
+    const n = countBlanks(question.content);
+    if (n >= 2) {
+      const userParts = String(answer || '').split(/[；;]/);
+      const refParts = String(question.answer || '').split(/[；;]/);
+      const cParts = criteriaText.split(/(?=第[一二三四五六七八九十\d]+空)/).filter(Boolean);
+      const perBlank = (arr) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 空：${arr[i] ?? ''}`).join('\n');
+
+      answerText = `共 ${n} 个空，按空作答：\n${perBlank(userParts)}`;
+      const lines = [`共 ${n} 个空，逐空采分：`];
+      lines.push(cParts.length >= 2
+        ? cParts.map((p, i) => {
+            const t = p.trim();
+            return /^第[一二三四五六七八九十\d]+空/.test(t) ? t : `第 ${i + 1} 空：${t}`;
+          }).join('\n')
+        : criteriaText);
+      if (refParts.length >= 2) lines.push(`参考答案：\n${perBlank(refParts)}`);
+      criteriaText = lines.join('\n');
+      judgeHint = `\n\n【多空填空题判分要求】这是 ${n} 个空的填空题，必须按空逐一判分。points 数组恰好 ${n} 项、每空一项，name 用该空采分点原文；第 k 空只比对该空的答案，语义等价即命中。部分命中时按命中空数比例给分（命中 1 空给 ${Math.round(100 / n)} 分），full=false；仅全部命中才 score=100 且 full=true。`;
+    }
+  }
+
   const userMessage = `题型：${typeName}
 题目：${question.content.replace(/<img[^>]*>/g, '[图片]')}
 ${criteriaLabel}：
-${question.criteria || '（未提供）'}
+${criteriaText}
 用户答案：
-${answer || ''}`;
+${answerText}${judgeHint}`;
 
   try {
     const base = String(settings.apiBase || 'https://api.openai.com/v1').replace(/\/$/, '');

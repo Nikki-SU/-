@@ -95,6 +95,10 @@ html, body {
   color: var(--ink);
   font-family: var(--font);
   font-weight: 500;
+  /* 两个字体都是静态字形（中文 DSH-Prose 500 / 英文 AnthropicSerif 400），
+     @font-face 已声明 400 700 区间，改 font-weight 数字不会变粗。
+     用极细描边做等效轻微加粗：中英文一致、可控，想更粗调大这个值即可。 */
+  -webkit-text-stroke: 0.18px currentColor;
   -webkit-font-smoothing: antialiased;
 }
 

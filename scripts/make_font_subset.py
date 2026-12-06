@@ -1,7 +1,9 @@
 """
-把完整的思源宋体 CJK 按本软件实际用到的字符做成子集。
-来源：E:/DSH/home/dsh-claude-style/fonts/DSH-Serif-CJK.ttf（思源宋体，与 Claude 主题同源）
-输出：fonts/NotoSerifSC.ttf（几百 KB，覆盖页面全部中文 + 标点 + 数字 + 拉丁）
+把 Claude 主题用的 DSH-Prose 字体按本软件实际字符做成子集。
+来源：E:/DSH/home/dsh-claude-style/fonts/DSH-Prose.ttf
+      —— 这是 dsh-claude-style 的 fontProse，Anthropic 英文 + 思源宋体中文的合并字体，
+         真正的 500 字重（比单用 400 字重的思源宋体更饱满）。
+输出：fonts/NotoSerifSC.ttf（覆盖页面全部中文 + 标点 + 数字 + 拉丁）
 
 用法： python scripts/make_font_subset.py
 """
@@ -10,7 +12,7 @@ import re
 from fontTools import subset
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = r"E:/DSH/home/dsh-claude-style/fonts/DSH-Serif-CJK.ttf"
+SRC = r"E:/DSH/home/dsh-claude-style/fonts/DSH-Prose.ttf"
 OUT = os.path.join(ROOT, "fonts", "NotoSerifSC.ttf")
 
 # 收集所有会出现在界面上的文本

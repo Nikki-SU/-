@@ -1,17 +1,22 @@
 /**
- * 三单元 × 每单元三卡片 的可用性端到端测试（纯 engine 层，无 DOM）。
+ * 真实内置示例课程 的可用性端到端测试（纯 engine 层，无 DOM）。
  *
- * 目的：用真实 parser 解析一份"每级 3 张卡片"的合法题库，然后驱动 engine 状态机
- *       走完「学卡片 → 例题 → 习题 → 章末 → 本章回顾 → 综合 → 全书错题 → 大检测 →
- *       大检测错题 → 通关」全链路，验证：
- *   1) 三级都能顺序解锁、最终全部通关；
- *   2) 答错进错题库、订正后能被清掉；
- *   3) 状态在 loadState 往返后不丢字段（刷新持久化）。
+ * 课程规格（scripts/gen_demo.js 生成）：
+ *   每个级别覆盖同一批章节（蛋白质、酶），只是难度层次不同；
+ *   每章 3 个知识点（卡片）× 每点 1 单选 + 1 填空 + 1 例题，
+ *   每章 3 道章末题，全书 3 道期末题；每级 21 道正式题。
+ *
+ * 验证：
+ *   1) 真实内置课程能被严格 parser 解析、结构符合规格；
+ *   2) 三级都能顺序解锁、走完「卡片→例题→习题→章末→综合→大检测(重做原题)→通关」；
+ *   3) 答错进错题库、订正后能被清掉；
+ *   4) 状态在 loadState 往返后不丢字段（刷新持久化）。
  *
  * 运行：node tests/three-units.test.mjs
  */
 import assert from 'node:assert/strict';
 import { parseCourse, findQuestion } from '../src-web/parser.js';
+import { DEMO_MARKDOWN } from '../src-web/demo-content.js';
 import * as engine from '../src-web/engine.js';
 
 let pass = 0, fail = 0;
@@ -20,27 +25,22 @@ function check(name, fn) {
   catch (e) { console.log('FAIL  ' + name + '\n      ' + (e.stack || e)); fail++; }
 }
 
-/* ---------------- 假数据：3 单元 × 每单元 3 张卡片 ---------------- */
-function makeUnit(levelName, topic) {
-  let unit = '';
-  for (let i = 1; i <= 3; i++) {
-    // 每张卡片后紧跟属于它的题（契约 §1 规则 4：题归属最近的卡片）
-    unit += `### 学习卡片${i}：${topic}概念${i}\n这是${topic}的第 ${i} 个知识点：${topic}_${i}。\n**讲解例题：${topic}概念${i}下列属于哪项？**\nA. 错误项甲\nB. 正确项${i}\nC. 错误项乙\nD. 错误项丙\n题型：单选\n答案：B\n解析：B 是${topic}概念${i}的正确描述。\n---\n\n`;
-    unit += `## 第${i}题\n关于${topic}概念${i}，正确的是？\nA. 错误项甲\nB. 正确项${i}\nC. 错误项乙\nD. 错误项丙\n答案：B\n解析：正确项${i}符合${topic}概念${i}。\n---\n\n`;
-  }
-  return `# ${levelName}\n\n本级别题型：单选\n\n## 第1章 ${topic}基础\n\n${unit}## 章末练习\n\n## 第4题\n${topic}本章综合正确的是？\nA. 错误项甲\nB. ${topic}正确\nC. 错误项乙\nD. 错误项丙\n答案：B\n解析：本章综合考点。\n---\n\n## 期末综合\n\n## 第5题\n${topic}全书综合正确的是？\nA. 错误项甲\nB. ${topic}全书正确\nC. 错误项乙\nD. 错误项丙\n答案：B\n解析：全书综合考点。\n---\n`;
-}
+// 主流程用真实内置课程（不是临时假数据），测试才覆盖真正交付的题库
+const course = parseCourse(DEMO_MARKDOWN);
 
-const MD = makeUnit('初级', '基础一') + makeUnit('中级', '应用二') + makeUnit('高级', '精通三');
-const course = parseCourse(MD);
-
-check('题库结构：3 级 × 每级 3 卡 + 例题 + 习题', () => {
+check('真实内置课程结构：3 级 × 每级 2 章 × 3 卡 × (1单选+1填空) + 3章末 + 3期末', () => {
   assert.equal(course.levels.length, 3);
   for (const lv of course.levels) {
-    assert.equal(lv.cards.length, 3, lv.id + ' 卡片数');
-    const cardsWithExample = lv.cards.filter((c) => engine.hasCardExample(c));
-    assert.equal(cardsWithExample.length, 3, lv.id + ' 例题数');
-    assert.equal(lv.questions.length, 5, lv.id + ' 题目数(3习题+1章末+1综合)');
+    const chapters = engine.chapterSections(course, lv.id);
+    assert.equal(chapters.length, 2, lv.id + ' 章节数');
+    assert.equal(lv.cards.length, 6, lv.id + ' 卡片数(2章×3)');
+    const withExample = lv.cards.filter((c) => engine.hasCardExample(c));
+    assert.equal(withExample.length, 6, lv.id + ' 例题数');
+    assert.equal(lv.questions.length, 21, lv.id + ' 题目数(12卡题+6章末+3期末)');
+    assert.equal(lv.questions.filter((q) => q.sectionType === 'chapterEnd').length, 6, lv.id + ' 章末题(2章×3)');
+    assert.equal(lv.questions.filter((q) => q.sectionType === 'final').length, 3, lv.id + ' 期末题');
+    // 三级覆盖同一批章节（章名一致，只是难度层次不同）
+    assert.deepEqual(chapters.map((c) => c.title), ['第1章 蛋白质', '第2章 酶'], lv.id + ' 章节名');
   }
 });
 

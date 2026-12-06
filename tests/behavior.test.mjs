@@ -434,8 +434,12 @@ const { DEMO_MARKDOWN: GOLDEN } = await import('../src-web/demo-content.js');
 await check('g1) 黄金 demo 通过严格 parseCourse（G2+G3+G4）', async () => {
   const c = parseStrict(GOLDEN);
   assert.equal(c.levels.length, 3);
-  assert(c.levels.flatMap((l) => l.questions).length >= 10);
-  assert.equal(c.hasMidterm, true);
+  // 新规格：每级 2 章 × 3 卡 × 2 题 + 6 章末 + 3 期末 = 21 题
+  for (const lv of c.levels) {
+    assert.equal(lv.questions.length, 21, lv.id + ' 题数');
+    assert.equal(lv.cards.length, 6, lv.id + ' 卡片数');
+    assert.equal(lv.questions.filter((q) => q.sectionType === 'final').length, 3, lv.id + ' 期末题');
+  }
 });
 
 // 反向用例：每个已从宽改为严的容错点都必须抛 CourseFormatError

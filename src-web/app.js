@@ -187,7 +187,8 @@ async function pickDirFlow() {
     ui.coursesOpen = false;
     course = null; state = null; courseKey = '';
     if (courses.length) {
-      try { await openCourse(courses[0]); } catch { /* 文件损坏则回欢迎页 */ }
+      try { await openCourse(courses[0]); }
+      catch (e) { showToast(formatContentError(e), 'warn'); }
     }
     render();
     showToast('学习数据目录已设置');
@@ -213,6 +214,13 @@ async function ensureReady() {
 
 async function importMarkdown(md, filename) {
   if (!await ensureReady()) return;
+  // G1：先校验后写盘。坏内容不入库、不清进度。
+  try {
+    parseCourse(md); // G2 严格解析 + G3 结构断言全部在此完成
+  } catch (e) {
+    showToast('内容不合契约，未导入：' + formatContentError(e), 'warn');
+    return;
+  }
   const key = deriveCourseKey(md, filename);
   const exists = courses.includes(key);
   if (exists && !window.confirm(`课程「${key}」已存在。覆盖会重置这门课程的进度（其它课程不受影响）。确定继续吗？`)) return;
@@ -221,6 +229,12 @@ async function importMarkdown(md, filename) {
   courses = await store.listCourses();
   await openCourse(key);
   showToast(exists ? `课程「${key}」已覆盖，进度已重置` : `课程「${key}」已导入`);
+}
+
+/** 契约违反统一措辞：让学生知道是数据问题，给生产端精确定位 */
+function formatContentError(e) {
+  if (e && e.name === 'CourseFormatError') return '课程数据损坏：' + e.message;
+  return e && e.message ? e.message : String(e);
 }
 
 function loadMarkdown(md, key, saved) {
@@ -626,7 +640,7 @@ function renderCardsView(lv) {
 /** 习题 / 章末 / 综合 / 大检测 / 错题：一次只显示一道真实内容 */
 function renderQuestionView(lv, q) {
   if (!q) {
-    return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级暂时没有题目</h2><p>请检查内容格式，或导入其它课程。</p></div>`;
+    return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级没有可作答的题目</h2><p>请返回学习流程，或切换其它课程。</p></div>`;
   }
   const attempt = state.attempts[q.id];
   const readOnly = !!attempt && attempt.lastCorrect === true && ui.entry !== 'wrong';
@@ -1442,7 +1456,7 @@ root.addEventListener('click', (e) => {
     if (!key || key === courseKey) { ui.coursesOpen = false; render(); return; }
     openCourse(key)
       .then(() => { ui.coursesOpen = false; render(); })
-      .catch((e) => showToast('切换课程失败：' + (e.message || e), 'warn'));
+      .catch((e) => showToast(formatContentError(e), 'warn'));
     return;
   }
 
@@ -1829,7 +1843,7 @@ root.addEventListener('change', (e) => {
     if (!key || key === courseKey) return;
     openCourse(key)
       .then(() => render())
-      .catch((err) => showToast('切换课程失败：' + (err.message || err), 'warn'));
+      .catch((err) => showToast(formatContentError(err), 'warn'));
   }
 });
 
@@ -1872,7 +1886,7 @@ function safeRender() {
         return;
       } catch (e) {
         console.error('加载课程失败', e);
-        showToast('加载课程失败：' + (e.message || e), 'warn');
+        showToast(formatContentError(e), 'warn');
       }
     }
   }

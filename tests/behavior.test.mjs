@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const BANK = path.resolve(ROOT, '../../output');
+const BANK = path.resolve('F:/workbuddy工作区/2026-11-30-00-24-25/output');
 
 let pass = 0, fail = 0;
 async function check(name, fn) {
@@ -171,18 +171,21 @@ async function importCourse(md) {
 
 const FLOW_MD = `# 初级
 
+本级别题型：单选
+
 ## 第一章 测试章一
 
 ### 学习卡片1：卡片一
 这是第一张卡片的内容。
-
 **讲解例题：单选例题题干？**
 A. 错误一
 B. 正确项
 C. 错误二
 D. 错误三
-
-讲解：B 正确，故选B。
+题型：单选
+答案：B
+解析：B 正确。
+---
 
 ## 第1题
 第一题题干？
@@ -190,7 +193,6 @@ A. 甲项
 B. 乙项
 答案：B
 解析：解析一。
-
 ---
 
 ## 本章练习
@@ -201,21 +203,21 @@ A. 丙项
 B. 丁项
 答案：B
 解析：解析二。
-
 ---
 
 ## 第二章 测试章二
 
-### 学习卡片2：卡片二
+### 学习卡片1：卡片二
 这是第二张卡片的内容。
-
 **讲解例题：例题二题干？**
 A. 错
 B. 对
 C. 错二
 D. 错三
-
-讲解：B 对，故选B。
+题型：单选
+答案：B
+解析：B 对。
+---
 
 ## 第3题
 第二题题干？
@@ -223,7 +225,6 @@ A. 戊项
 B. 己项
 答案：B
 解析：解析三。
-
 ---
 
 ## 本章练习
@@ -234,18 +235,19 @@ A. 庚项
 B. 辛项
 答案：B
 解析：解析四。
-
 ---
 `;
 
 const MULTI_MD = `# 初级
+
+本级别题型：不定项
 
 ## 第一章 多选章
 
 ### 学习卡片1：多选卡片
 多选卡片内容。
 
-## 第1题
+## 多第1题
 多选题题干？
 A. 选项甲
 B. 选项乙
@@ -253,7 +255,6 @@ C. 选项丙
 D. 选项丁
 答案：AB
 解析：选甲乙。
-
 ---
 `;
 
@@ -343,12 +344,15 @@ await check('c2) 多选 4 秒计时 + 立即确认按钮', async () => {
   assert(overlayAct() !== null, '点立即确认应立即提交');
 });
 
-await check('c3) 例题按答案字母数判单多选', async () => {
+await check('c3) 例题显式题型/答案决定单多选（不靠猜）', async () => {
   const { parseCardExample } = await import('../src-web/engine.js');
-  const single = { id: 'c1', content: '**讲解例题：单选？**\nA. a\nB. b\nC. c\n讲解：故选B。' };
-  const multi = { id: 'c2', content: '**讲解例题：多选？**\nA. a\nB. b\nC. c\nD. d\n讲解：故选AB。' };
+  const single = { id: 'c1', content: '**讲解例题：单选？**\nA. a\nB. b\nC. c\n题型：单选\n答案：B\n解析：选B。\n---' };
+  const multi = { id: 'c2', content: '**讲解例题：多选？**\nA. a\nB. b\nC. c\nD. d\n题型：不定项\n答案：AB\n解析：选AB。\n---' };
   assert.equal(parseCardExample(single).subtype, 'single');
   assert.equal(parseCardExample(multi).subtype, 'multi');
+  // 缺显式答案必须报错，不再猜
+  const noAnswer = { id: 'c3', content: '**讲解例题：单选？**\nA. a\nB. b\n题型：单选\n解析：故选B。\n---' };
+  assert.throws(() => parseCardExample(noAnswer), /答案/);
 });
 
 await check('d1) 无 AI Key 的主观题不判错', async () => {
@@ -420,6 +424,47 @@ await check('g) 题库怪题已清理', async () => {
   const full = fs.readFileSync(path.join(BANK, '生物化学_完整课程.md'), 'utf8');
   assert(full.includes('核糖体、核小体、染色体在化学组成上的共同点是'), '新替换题应存在');
   assert(full.includes('脱辅基蛋白（apoprotein）指的是'), '新替换例题应存在');
+});
+
+/* ================= G5：内容契约断言（合规通过 + 违规必被拦） ================= */
+
+const { parseCourse: parseStrict, CourseFormatError } = await import('../src-web/parser.js');
+const { DEMO_MARKDOWN: GOLDEN } = await import('../src-web/demo-content.js');
+
+await check('g1) 黄金 demo 通过严格 parseCourse（G2+G3+G4）', async () => {
+  const c = parseStrict(GOLDEN);
+  assert.equal(c.levels.length, 3);
+  assert(c.levels.flatMap((l) => l.questions).length >= 10);
+  assert.equal(c.hasMidterm, true);
+});
+
+// 反向用例：每个已从宽改为严的容错点都必须抛 CourseFormatError
+const baseQ = (extra = '') => `# 初级\n\n本级别题型：单选\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为乙。\n${extra}`;
+const mustReject = (name, md, pattern) => check(name, async () => {
+  assert.throws(() => parseStrict(md), (e) => e.name === 'CourseFormatError' && (!pattern || pattern.test(e.message)));
+});
+
+await mustReject('g2) 缺题型声明 → 报错', '# 初级\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为。\n', /题型声明/);
+await mustReject('g3) 级别别名（入门级）→ 报错', '# 入门级\n\n本级别题型：单选\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为。\n', /级别/);
+await mustReject('g4) 跳级（初级→高级）→ 报错', '# 初级\n\n本级别题型：单选\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为。\n---\n\n# 高级\n\n本级别题型：单选\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为。\n', /级别/);
+await mustReject('g5) 答案带杂字符 → 报错', baseQ().replace('答案：B', '答案：B（选B，因为A错）'), /纯 A-F|答案/);
+await mustReject('g6) 答案续行 → 报错', '# 初级\n\n本级别题型：单选\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n续行答案。\n解析：因为。\n', /续行/);
+await mustReject('g7) 题型声明不含题目题型 → 报错', '# 初级\n\n本级别题型：填空\n\n## 第1章 测试\n\n## 第1题\n题干？\nA. 甲\nB. 乙\n答案：B\n解析：因为。\n', /声明/);
+await mustReject('g8) 单选答案多字母 → 报错', baseQ().replace('答案：B', '答案：AB'), /恰好 1/);
+await mustReject('g9) 问第N题废弃前缀 → 报错', '# 初级\n\n本级别题型：简答\n\n## 第1章 测试\n\n## 问第1题\n题干？\n采分点：\n1. 要点\n解析：因为。\n', /问/);
+await mustReject('g10) 填空空数不符 → 报错', '# 初级\n\n本级别题型：填空\n\n## 第1章 测试\n\n## 填第1题\n甲 ____ 乙 ____。\n答案：氨基酸\n评分标准：\n第1空：氨基酸算对。\n解析：因为。\n', /空位/);
+await mustReject('g11) 来源内嵌在解析 → 报错', baseQ().replace('解析：因为乙。', '解析：因为乙。〔来源：第一节〕'), /来源|字段/);
+await mustReject('g12) 卡片标题非「学习卡片N：」→ 报错', '# 初级\n\n本级别题型：单选\n\n## 第1章 测试\n\n### 卡片1：错误的标题\n内容。\n', /学习卡片/);
+
+// g13 需要例题语境，单独写
+await check('g13) 例题缺显式题型/答案 → parseCardExample 报错', async () => {
+  const { parseCardExample } = await import('../src-web/engine.js');
+  const bad = { id: 'c', content: '**讲解例题：单选？**\nA. a\nB. b\n题型：单选\n解析：故选B。' };
+  assert.throws(() => parseCardExample(bad), /答案/);
+});
+
+await check('g14) 空壳内容（0 卡 0 题）→ 报错', async () => {
+  assert.throws(() => parseStrict('# 初级\n\n本级别题型：单选\n\n## 全书概览\n只有概览没有题。\n'), /0 张卡片|空壳|解析结果为空/);
 });
 
 console.log(`\n========== 汇总: ${pass} PASS / ${fail} FAIL ==========`);

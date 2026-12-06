@@ -4,7 +4,11 @@
  * 题号来自内容本身，任何移出/重排都不改变题号。
  */
 
-import { findQuestion, countBlanks } from './parser.js';
+import { findQuestion, countBlanks, hasCardExample, parseCardExample } from './parser.js';
+
+// 严格例题解析：删除了原 deriveExampleAnswer（正则猜答案），改为显式字段。
+// re-export 保持 app.js 的 import 路径不变。
+export { hasCardExample, parseCardExample };
 import * as store from './fsstore.js';
 
 export const DEFAULT_SETTINGS = {
@@ -213,88 +217,6 @@ export function consolidationQuestions(course, levelId) {
 }
 
 /* ---------------- 卡片例题：把讲解例题变成可作答的题 ---------------- */
-
-export function hasCardExample(card) {
-  return !!card && String(card.content || '').includes('**讲解例题：');
-}
-
-/** 从讲解文字里推导例题答案：优先显式“故选X/X对/全对”，否则排除被否定的选项 */
-function deriveExampleAnswer(explanation, labels) {
-  const text = String(explanation || '');
-  const all = labels.join('');
-  const collect = (s) => {
-    const out = [];
-    for (const ch of String(s || '')) if (labels.includes(ch) && !out.includes(ch)) out.push(ch);
-    return out;
-  };
-  // 1) 显式正向结论
-  const mSelect = text.match(/故选\s*([A-F](?:\s*[、,，和及与]?\s*[A-F])*)/);
-  if (mSelect) { const r = collect(mSelect[1]); if (r.length) return r.join(''); }
-  if (/(?:四项|全部|以上)?\s*全对/.test(text)) return all;
-  const mRight = text.match(/([A-F](?:\s*[、,，和及与]?\s*[A-F])*)\s*(?:都)?\s*对(?=[；;。、，,])/);
-  if (mRight) { const r = collect(mRight[1]); if (r.length) return r.join(''); }
-  const mBest = text.match(/([A-F])\s*的表述?最准确/);
-  if (mBest) return mBest[1];
-  const mIs = text.match(/所以\s*([A-F])\s*是/);
-  if (mIs) return mIs[1];
-
-  // 2) 排除法：讲解中被明确否定的选项，剩下的是正确项
-  const neg = new Set();
-  for (const L of labels) {
-    const re = new RegExp(
-      '(?:不选|排除)\\s*' + L +
-      '|' + L + '[^。；;]{0,60}?(?:错误|不对|不符|不包括|并非|不是|被推翻|相悖|绝对化|方向相反|相反|妨碍|不携带|不参与|未列为|无模板|不算|不能|都不符|不催化)' +
-      '|' + L + '[^。；;]{0,40}?是[^。；;]{0,24}?(?:阶段|条件|场所|途径)',
-      'i'
-    );
-    if (re.test(text)) neg.add(L);
-  }
-  const rest = labels.filter((L) => !neg.has(L));
-  return rest.length ? rest.join('') : all;
-}
-
-/** 把卡片里的「**讲解例题：题干** + 讲解」解析成一道可作答的题 */
-export function parseCardExample(card) {
-  if (!hasCardExample(card)) return null;
-  const content = String(card.content || '');
-  const marker = '**讲解例题：';
-  const start = content.indexOf(marker) + marker.length;
-  const end = content.indexOf('**', start);
-  if (end < 0) return null;
-  const stemBlock = content.slice(start, end).trim();
-  const rest = content.slice(end + 2);
-  const exIdx = rest.indexOf('讲解：');
-  const optBlock = exIdx >= 0 ? rest.slice(0, exIdx) : rest;
-  const explanation = (exIdx >= 0 ? rest.slice(exIdx + 3) : '').trim();
-  const options = [];
-  const stemLines = [];
-  for (const line of optBlock.split('\n').map((s) => s.trim()).filter(Boolean)) {
-    const m = line.match(/^([A-F])[.．、)）]\s*(.*)$/);
-    if (m) options.push({ label: m[1], text: m[2].trim() });
-    else stemLines.push(line);
-  }
-  const stem = [stemBlock, ...stemLines].filter(Boolean).join('\n').trim();
-  const answer = deriveExampleAnswer(explanation, options.map((o) => o.label));
-  // 单选/多选取决于推导出的答案字母数，不是选项个数：四个选项但答案只有一个字母仍是单选
-  const answerLetters = String(answer).split('').filter((c) => /[A-F]/.test(c));
-  const subtype = options.length ? (answerLetters.length > 1 ? 'multi' : 'single') : null;
-  return {
-    id: `${card.id}-example`,
-    isExample: true,
-    cardId: card.id,
-    levelId: card.levelId,
-    sectionId: card.sectionId,
-    type: options.length ? 'choice' : 'short',
-    subtype,
-    typeName: !options.length ? '例题·简答' : (subtype === 'multi' ? '例题·不定项' : '例题·单选'),
-    content: stem,
-    options,
-    answer,
-    criteria: explanation,
-    explanation,
-    number: 0,
-  };
-}
 
 export function isExampleDone(state, cardId) {
   const ls = state.levelStates[state.levelId];

@@ -450,15 +450,32 @@ function renderWelcome() {
   `;
 }
 
-/** 顶栏：课程名 · 切换课程 · ＋（上传）· 设置 */
+/** 顶栏阶段上下文：告诉用户"现在在学什么"，解决纯图形流程条看不懂的问题 */
+function topbarStageLabel() {
+  if (ui.view === 'gate') return '阶段通关';
+  if (ui.view === 'levelcleared' || ui.view === 'granddone') return '关卡完成';
+  if (ui.entry === 'wrong') return '错题库';
+  if (ui.entry === 'grand') return '大检测';
+  if (ui.reviewMode) return '章节回顾';
+  if (ui.view === 'card' || ui.view === 'cards') return '学知识点';
+  if (ui.view === 'example') return '讲解例题';
+  return '做题练习';
+}
+
+/** 顶栏：课程名（主）+ 级别徽标（次）+ 阶段上下文，再是操作区 */
 function renderHeader(lv) {
+  const stage = topbarStageLabel();
   return `
     <header class="topbar">
-      <span class="course-name">${escapeHtml(courseKey)} · ${escapeHtml(lv.name)}</span>
-      <button class="icon-btn" data-act="open-courses">切换课程</button>
+      <span class="brand-mark" aria-hidden="true">学</span>
+      <div class="topbar-titles">
+        <span class="course-name">${escapeHtml(courseKey)}</span>
+        <span class="topbar-sub"><span class="level-badge">${escapeHtml(lv.name)}</span>${stage ? `<span class="stage-sep">·</span><span class="stage-label">${escapeHtml(stage)}</span>` : ''}</span>
+      </div>
       <span class="spacer"></span>
-      <button class="plus-btn" data-act="open-import" aria-label="导入课程">＋</button>
-      <button class="icon-btn" data-act="open-settings">设置</button>
+      <button class="topbar-action" data-act="open-courses">切换课程</button>
+      <button class="plus-btn" data-act="open-import" aria-label="导入课程" title="导入课程">＋</button>
+      <button class="topbar-action" data-act="open-settings">设置</button>
     </header>
   `;
 }
@@ -478,12 +495,13 @@ function renderSidebar(lv, pct, done, total) {
       <div class="side-fixed">
         <div class="side-progress">
           <div class="ring" style="--p:${pct}%"><div class="ring-in"><b>${pct}%</b><small>${done}/${total}</small></div></div>
-          <div class="side-entries">
-            ${entryBtn('chapters', '学习阶段')}
-            ${entryBtn('grand', '大检测阶段')}
-            ${entryBtn('wrong', '错题库', wrongCount || '')}
-          </div>
+          <div class="side-progress-meta"><span class="sp-label">本级进度</span><span class="sp-value">${done} / ${total} 题</span></div>
         </div>
+        <nav class="side-entries">
+          ${entryBtn('chapters', '学习阶段')}
+          ${entryBtn('grand', '大检测阶段')}
+          ${entryBtn('wrong', '错题库', wrongCount || '')}
+        </nav>
       </div>
       <div class="side-scroll">
         <div class="chap-head" data-act="toggle-chapters"><span>章节</span><i>${ui.chapterExpanded ? '▴' : '▾'}</i></div>
@@ -518,16 +536,21 @@ function renderFlowbar() {
   const idx = act ? stages.indexOf(act) : -1;
   const left = idx > 0 ? stages.slice(0, idx) : [];
   const right = idx >= 0 ? stages.slice(idx + 1) : stages;
+  const subLabel = (kind) => ({ card: '知识点', example: '例题', question: '习题', chapterEnd: '章末测试' }[kind] || '');
   const foldNode = (s, i, count, side) => {
     const pos = count === 1 ? (side === 'left' ? 15 : 85) : (side === 'left' ? 4 + (i / (count - 1)) * 23 : 73 + (i / (count - 1)) * 23);
-    return `<button class="flow-node fold ${s.color}" style="left:${pos}%;width:calc(28% / ${count});max-width:16px" data-act="flow-stage" data-stage="${s.id}"></button>`;
+    return `<button class="flow-node fold ${s.color}" style="left:${pos}%;width:calc(28% / ${count});max-width:16px" data-act="flow-stage" data-stage="${s.id}" title="学习卡片 ${i + 1}"></button>`;
   };
   const subNode = (sub, i, count) => {
     const pos = count === 1 ? 50 : 31 + (i / (count - 1)) * 38;
     const cur = sub.id === ui.activeSubId;
-    return `<button class="flow-node sub ${sub.kind} ${sub.color} ${cur ? 'cur' : ''}" style="left:${pos}%;width:calc(20% / ${count});max-width:11px" data-act="flow-sub" data-stage="${act.id}" data-sub="${sub.id}"></button>`
+    return `<button class="flow-node sub ${sub.kind} ${sub.color} ${cur ? 'cur' : ''}" style="left:${pos}%;width:calc(20% / ${count});max-width:11px" data-act="flow-sub" data-stage="${act.id}" data-sub="${sub.id}" title="${subLabel(sub.kind)}"></button>`
       + (cur ? `<span class="flow-marker" style="left:${pos}%"></span>` : '');
   };
+  // 当前展开阶段：给纯图形流程条一个可见的文字标签，解决"看不懂方块/三角/圆点"
+  // 跟随当前小节点变化，显示"当前：知识点/例题/习题"，是上下文而非重复标签
+  const curSub = act && act.subs.find((x) => x.id === ui.activeSubId);
+  const activeLabel = curSub ? subLabel(curSub.kind) : '';
   return `
     <div class="flowbar">
       <div class="flow-line"></div>
@@ -537,6 +560,7 @@ function renderFlowbar() {
       ${left.map((s, i) => foldNode(s, i, left.length, 'left')).join('')}
       ${right.map((s, i) => foldNode(s, i, right.length, 'right')).join('')}
       ${act ? act.subs.map((sub, i) => subNode(sub, i, act.subs.length)).join('') : ''}
+      ${activeLabel ? `<div class="flow-caption"><span class="fc-dot ${curSub.color}"></span>当前：${activeLabel}</div>` : ''}
     </div>
   `;
 }
@@ -570,16 +594,21 @@ function renderCardView(lv) {
   if (!card) return renderCardsView(lv);
   ui.cardId = card.id;
   const parts = splitCardContent(card.content);
+  const chIdx = engine.currentChapterIndex(state, course, lv.id);
   return `
     <div class="study-view card-study">
+      <div class="study-eyebrow"><span class="eyebrow-line"></span>第 ${chIdx + 1} 章 · 学习卡片</div>
       <h2 class="only-title">${escapeHtml(card.title)}</h2>
       <article class="learn-card">
         <div class="learn-card-body card-rich">${rich(parts.learn) || '<span class="dim">（内容为空）</span>'}</div>
       </article>
       <div class="card-actions">
-        ${parts.example ? '<button class="btn primary" data-act="card-example">做本卡例题</button>' : ''}
-        <button class="btn ${parts.example ? 'ghost' : 'primary'}" data-act="card-done">${parts.example ? '跳过例题，直接做题' : '学完，开始做题'}</button>
+        ${parts.example
+          ? `<button class="btn primary" data-act="card-example">做本卡例题 <span class="btn-arrow">→</span></button>
+             <button class="btn ghost" data-act="card-done">跳过，直接做题</button>`
+          : `<button class="btn primary" data-act="card-done">学完，开始做题 <span class="btn-arrow">→</span></button>`}
       </div>
+      ${parts.example ? '<p class="action-hint">建议先做例题巩固，再进入习题</p>' : ''}
     </div>
   `;
 }

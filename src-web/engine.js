@@ -52,6 +52,15 @@ JSON 字段与类型必须完全一致：
 
 现在开始判分。`;
 
+/** levelState 的数组/对象字段补齐：防御异常存档、手工 state、迁移中途的残缺对象 */
+const LS_ARRAY_FIELDS = ['studiedIds', 'wrongIds', 'chapterReviewIds', 'chapterDone', 'exampleDone', 'readCardIds'];
+function ensureLevelArrays(ls) {
+  if (!ls) return ls;
+  for (const f of LS_ARRAY_FIELDS) if (!Array.isArray(ls[f])) ls[f] = [];
+  if (!ls.cardsRead || typeof ls.cardsRead !== 'object') ls.cardsRead = {};
+  return ls;
+}
+
 function freshLevelState(unlocked) {
   return {
     unlocked,
@@ -93,7 +102,8 @@ export function isComprehensiveDone(state, course, levelId = state.levelId) {
   const qs = consolidationQuestions(course, levelId);
   if (!qs.length) return true; // 没有综合题则此步自动满足
   const ls = state.levelStates[levelId];
-  return qs.every((q) => ls.studiedIds.includes(q.id));
+  const studied = (ls?.studiedIds || []);
+  return qs.every((q) => studied.includes(q.id));
 }
 
 /* ---------------- 章节级顺序：一章完成才解锁下一章 ---------------- */
@@ -166,7 +176,8 @@ export function chapterStudyComplete(state, course, levelId, chIdx) {
     (ls.readCardIds || []).includes(c.id) && (!hasCardExample(c) || (ls.exampleDone || []).includes(c.id))
   );
   const qs = chapterQuestions(course, levelId, chIdx);
-  const qsOk = qs.length > 0 && qs.every((q) => ls.studiedIds.includes(q.id));
+  const studied = ls.studiedIds || [];
+  const qsOk = qs.length > 0 && qs.every((q) => studied.includes(q.id));
   return cardsOk && qsOk;
 }
 
@@ -184,7 +195,7 @@ export function chapterReviewCleared(state, course, levelId, chIdx) {
 export function markChapterDone(state, course, chIdx) {
   const ch = chapterSections(course, state.levelId)[chIdx];
   if (!ch) return;
-  const ls = state.levelStates[state.levelId];
+  const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   if (!ls.chapterDone.includes(ch.id)) ls.chapterDone.push(ch.id);
   const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
   ls.chapterReviewIds = (ls.chapterReviewIds || []).filter((id) => !inChapter.has(id));
@@ -369,10 +380,10 @@ export function loadState(course, courseKey = '', saved = null) {
     // 浅合并会让 saved.levelStates[id] 整个覆盖 base，导致新字段缺失 → areCardsRead 崩溃 → 白屏。
     const mergedLevelStates = {};
     for (const id of Object.keys(base.levelStates)) {
-      mergedLevelStates[id] = {
+      mergedLevelStates[id] = ensureLevelArrays({
         ...base.levelStates[id],
         ...(saved.levelStates?.[id] || {}),
-      };
+      });
     }
     const merged = {
       ...base,
@@ -482,27 +493,8 @@ export function switchMode(state, mode) {
   saveState(state);
 }
 
-/** 学习模式下前进：章节末尾若有本章错题，先重做一遍 */
-export function nextStudyId(state, course) {
-  const ls = state.levelStates[state.levelId];
-  const queue = getQueue(state, course, state.current.mode === 'comprehensive' ? 'comprehensive' : 'study');
-  const curIdx = queue.indexOf(state.current.qid);
-  const next = curIdx >= 0 ? queue[curIdx + 1] : queue[0];
-  const curQ = findQuestion(course, state.current.qid);
-  const nextQ = findQuestion(course, next);
-  if (
-    state.current.mode === 'study' &&
-    curQ && nextQ &&
-    curQ.sectionId !== nextQ.sectionId &&
-    ls.chapterReviewIds.length
-  ) {
-    return ls.chapterReviewIds.shift();
-  }
-  return next || null;
-}
-
 export function markGrandStarted(state) {
-  const ls = state.levelStates[state.levelId];
+  const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   ls.grandDone = false;
   ls.grandWrongCleared = false;
   const chapterIdx = state.current && typeof state.current.chapterIdx === 'number' ? state.current.chapterIdx : 0;
@@ -695,7 +687,7 @@ ${answerText}${judgeHint}`;
 export function commitAnswer(state, course, qid, answer, evaluation, review = false) {
   const q = findQuestion(course, qid);
   if (!q) return null;
-  const ls = state.levelStates[q.levelId];
+  const ls = ensureLevelArrays(state.levelStates[q.levelId]);
   const prev = state.attempts[qid] || { count: 0, history: [] };
   const count = prev.count + 1;
   const isFirst = count === 1;
@@ -775,7 +767,7 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
 
 /** 大检测题全部过完：只标记「作答完成」，错题本要单独清空 */
 export function markGrandQueueDone(state, course) {
-  const ls = state.levelStates[state.levelId];
+  const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   const all = levelQuestions(course, state.levelId).map((q) => q.id);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) {
@@ -787,7 +779,7 @@ export function markGrandQueueDone(state, course) {
 
 /** 大检测错题本清空后才算真正通关本级 */
 export function finishGrandWrongClear(state, course) {
-  const ls = state.levelStates[state.levelId];
+  const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   if (ls.wrongIds.length === 0 && ls.grandDone) {
     ls.grandWrongCleared = true;
     ls.comprehensiveDone = true;
@@ -799,7 +791,7 @@ export function finishGrandWrongClear(state, course) {
 
 /** 兼容旧调用：大检测结束入口 */
 export function finishGrandCheck(state, course) {
-  const ls = state.levelStates[state.levelId];
+  const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   const all = levelQuestions(course, state.levelId).map((q) => q.id);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) ls.grandDone = true;
@@ -810,7 +802,7 @@ export function finishGrandCheck(state, course) {
 
 export function checkLevelClear(state, course, levelId = state.levelId) {
   const lv = course.levels.find((l) => l.id === levelId);
-  const ls = state.levelStates[levelId];
+  const ls = state.levelStates[levelId] ? ensureLevelArrays(state.levelStates[levelId]) : null;
   if (!lv || !ls) return { cleared: false, studied: false, wrongCleared: false, grand: false };
   const all = lv.questions.map((q) => q.id);
   const studied = all.length > 0 && all.every((id) => ls.studiedIds.includes(id));

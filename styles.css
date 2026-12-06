@@ -1,35 +1,23 @@
 /* ============================================================
    学习系统 · 视觉设计
    图形导航：左栏内滚 + 纯图形流程条 + 单块内容区
-   字体：Claude 配对方案 —— 正文 AnthropicSerif + 思源宋体，
-         界面 AnthropicSans + MiSans（子集字体，本地内嵌）
+   字体：全站一套 Claude 典雅配对 —— AnthropicSerif（英文）+ 思源宋体 NotoSerifSC（中文），
+         子集字体本地内嵌，全站统一字重 500，无合成加粗
    ============================================================ */
 
+/* 全站只用一套字体：英文 AnthropicSerif + 中文思源宋体（NotoSerifSC）。
+   font-weight 声明为 400 700 区间：告诉浏览器这个字形覆盖整个常用字重区间，
+   任何 500/600 请求都直接用它，不再做 synthetic bold（这正是"神奇粗细差异"的来源）。 */
 @font-face {
   font-family: 'AnthropicSerif';
   src: url('fonts/AnthropicSerif.ttf') format('truetype');
+  font-weight: 400 700;
   font-display: swap;
 }
 @font-face {
   font-family: 'NotoSerifSC';
   src: url('fonts/NotoSerifSC.ttf') format('truetype');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'AnthropicSans';
-  src: url('fonts/AnthropicSans.ttf') format('truetype');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'MiSans';
-  src: url('fonts/MiSans-Regular.ttf') format('truetype');
-  font-weight: 400 500;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'MiSans';
-  src: url('fonts/MiSans-Medium.ttf') format('truetype');
-  font-weight: 600;
+  font-weight: 400 700;
   font-display: swap;
 }
 
@@ -92,9 +80,10 @@
   /* Claude 以 500 字重为主 */
   --fw: 500;
 
-  /* 字体配对：正文典雅宋体（Anthropic 英文 + 思源宋体中文），界面无衬线（Anthropic Sans + MiSans） */
-  --font-ui: 'AnthropicSans', 'MiSans', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
-  --font-prose: 'AnthropicSerif', 'NotoSerifSC', 'Songti SC', 'Source Han Serif SC', serif;
+  /* 全站一套字体：Anthropic Serif（英文）+ 思源宋体（中文）。
+     不做两套字体，避免字号/字重基准不同造成的粗细杂乱。 */
+  --font-ui: 'AnthropicSerif', 'NotoSerifSC', 'Songti SC', 'Source Han Serif SC', serif;
+  --font-prose: var(--font-ui);
 
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
@@ -178,7 +167,7 @@ button { cursor: pointer; }
   border-radius: var(--r-md);
   background: var(--primary); color: #fff;
   font-family: var(--font-prose); /* Claude 品牌字用衬线 */
-  font-size: var(--fs-3); font-weight: 600;
+  font-size: var(--fs-3); font-weight: 500;
   display: grid; place-items: center;
 }
 .topbar-titles { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -404,7 +393,7 @@ button { cursor: pointer; }
 }
 .eyebrow-line { width: 18px; height: 2px; border-radius: 2px; background: var(--primary); flex: none; }
 .only-title {
-  margin: 0 0 20px; font-size: var(--fs-5); font-weight: 600;
+  margin: 0 0 20px; font-size: var(--fs-5); font-weight: 500;
   line-height: 1.25; color: var(--ink); letter-spacing: -.02em; text-wrap: balance;
 }
 .prose-card {
@@ -624,9 +613,9 @@ button { cursor: pointer; }
   width: 60px; height: 60px; margin: 0 auto 20px; border-radius: var(--r-lg);
   background: var(--primary); color: #fff;
   font-family: var(--font-prose);
-  font-size: 26px; font-weight: 600; display: grid; place-items: center;
+  font-size: 26px; font-weight: 500; display: grid; place-items: center;
 }
-.welcome-card h1 { margin: 0 0 10px; font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
+.welcome-card h1 { margin: 0 0 10px; font-size: 26px; font-weight: 500; letter-spacing: -.02em; }
 .welcome-sub { font-family: var(--font-prose); color: var(--ink-2); line-height: var(--lh-body); margin: 0 auto 28px; max-width: 520px; font-size: var(--fs-3); }
 .welcome-features {
   display: grid; grid-template-columns: repeat(3, 1fr);

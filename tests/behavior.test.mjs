@@ -296,7 +296,8 @@ await check('a) 错题库做对一题 -> 立即移除、数量 -1、自动进下
   pickByText('丁项'); await flush();              // 错题2做对
   assert.equal(wrongBadge(), 0, '最后一题做对后错题库应清空');
   await sleep(1300);
-  assert(isGate(), '错题清空后应自动进入关口');
+  // 错题库清空后应自动离开错题库往下走（不再停在手点关口、也不重显刚做对的题）
+  assert(!stem().includes('章末题题干'), '错题库清空后不应再显示刚做过的错题');
 });
 
 await check('b) 做完一章自动进入下一章第一张卡', async () => {

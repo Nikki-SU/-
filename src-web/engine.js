@@ -71,6 +71,7 @@ function freshLevelState(unlocked) {
     chapterDone: [],
     exampleDone: [],
     grandDone: false,
+    grandStarted: false,        // 大检测是否已开始（区分"未开始"和"进行中"）
     grandWrongCleared: false,
     cleared: false,
     // 学习流程：每个 section 的卡片是否已学完（学完才解锁该节题目）
@@ -493,10 +494,27 @@ export function switchMode(state, mode) {
   saveState(state);
 }
 
-export function markGrandStarted(state) {
+/**
+ * 进入大检测：把本级所有题当作全新题重做。
+ * - 清空本级正式题的 attempts（否则旧的 lastCorrect 会让题显示只读答案，无法重做）；
+ * - 清空错题库/本章回顾队列，从干净状态开始；
+ * - 保留 studiedIds（历史学习记录）和例题 attempts（例题不属于大检测）。
+ * course 可选：不传时只重置标志，兼容旧调用。
+ */
+export function markGrandStarted(state, course) {
   const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   ls.grandDone = false;
+  ls.grandStarted = true;       // 标记大检测已开始，刷新续做不再重复清空
   ls.grandWrongCleared = false;
+  ls.wrongIds = [];
+  ls.chapterReviewIds = [];
+  if (course) {
+    const lv = course.levels.find((l) => l.id === state.levelId);
+    const ids = new Set((lv ? lv.questions : []).map((q) => q.id));
+    for (const qid of Object.keys(state.attempts)) {
+      if (ids.has(qid)) delete state.attempts[qid];
+    }
+  }
   const chapterIdx = state.current && typeof state.current.chapterIdx === 'number' ? state.current.chapterIdx : 0;
   state.current = { mode: 'grand', qid: null, index: 0, chapterIdx };
   saveState(state);

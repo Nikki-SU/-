@@ -83,7 +83,15 @@ function clearLevelFully(state, levelId, correctEval = evalCorrect) {
   }
   engine.markComprehensiveDone(state);
   // 大检测：所有题重做
-  engine.markGrandStarted(state);
+  // 进入大检测前：本题所有题都应已作答（留下旧进度）
+  const beforeGrandDone = lv.questions.filter((q) => state.attempts[q.id]).length;
+  assert.equal(beforeGrandDone, lv.questions.length, lv.id + ' 大检测前应已做完所有题');
+  engine.markGrandStarted(state, course);
+  // 大检测开始后：旧作答记录必须清空，所有题重新变成未做
+  const afterGrandClear = lv.questions.filter((q) => state.attempts[q.id]).length;
+  assert.equal(afterGrandClear, 0, lv.id + ' 大检测开始应清空旧作答进度');
+  assert.equal(state.levelStates[lv.id].grandStarted, true, lv.id + ' 大检测开始应置 grandStarted');
+  // 刷新续做：再次 markGrandStarted 不应在有进度时被调用（grandStarted 已置位即为续做依据）
   for (const q of lv.questions) {
     state.current.qid = q.id;
     engine.commitAnswer(state, course, q.id, 'text:' + q.answer, correctEval);
@@ -159,6 +167,7 @@ check('loadState 往返：进度字段完整保留', () => {
   assert.equal(restored.levelStates.primary.cleared, true);
   assert.equal(restored.levelStates.advanced.cleared, true);
   assert.equal(restored.attempts[course.levels[0].questions[0].id].count > 0, true);
+  assert.equal(restored.levelStates.primary.grandStarted, true, '刷新后 grandStarted 应保留');
 });
 
 check('loadState 旧存档兼容：缺新字段不崩', () => {
@@ -204,6 +213,45 @@ check('残缺 levelState：checkLevelClear / isComprehensiveDone 不崩', () => 
   }
   assert.doesNotThrow(() => engine.checkLevelClear(broken, course, 'primary'));
   assert.doesNotThrow(() => engine.isComprehensiveDone(broken, course, 'primary'));
+});
+
+/* ---------------- 测试 5：大检测重做闭环 + 大检测错题 ---------------- */
+check('大检测：清空旧进度后重做，答错的题进大检测错题本', () => {
+  const s = engine.createInitialState(course, '大检测测试');
+  const lv = course.levels[0];
+  const qid = lv.questions[0].id;
+  // 模拟：正常学习阶段已把此题做对
+  s.current.mode = 'study';
+  engine.commitAnswer(s, course, qid, 'text:X', evalCorrect);
+  assert.equal(s.attempts[qid].lastCorrect, true, '学习阶段做对');
+  // 进大检测：清空旧进度
+  engine.markGrandStarted(s, course);
+  assert(!s.attempts[qid], '大检测应清空旧作答');
+  assert.equal(s.levelStates.primary.grandStarted, true);
+  // 大检测重做，故意做错
+  s.current.mode = 'grand';
+  const r = engine.commitAnswer(s, course, qid, 'text:X', evalWrong);
+  assert.equal(r.correct, false);
+  assert(s.levelStates.primary.wrongIds.includes(qid), '大检测做错应进错题库');
+  assert.equal(s.attempts[qid].count, 1, '重做后计次从 1 重新开始');
+  // 再做对：从错题库移除
+  s.current.mode = 'grandWrong';
+  engine.commitAnswer(s, course, qid, 'text:X', evalCorrect);
+  assert(!s.levelStates.primary.wrongIds.includes(qid), '订正后移出错题库');
+});
+
+check('大检测刷新续做：grandStarted 为真时不重复清空', () => {
+  const s = engine.createInitialState(course, '大检测续做测试');
+  const lv = course.levels[0];
+  const qid = lv.questions[0].id;
+  engine.markGrandStarted(s, course);
+  s.current.mode = 'grand';
+  engine.commitAnswer(s, course, qid, 'text:X', evalCorrect);
+  const saved = JSON.parse(JSON.stringify(s));
+  const restored = engine.loadState(course, '大检测续做测试', saved);
+  // 刷新后 grandStarted 保留，作答进度也保留 → app 层据此不再调 markGrandStarted
+  assert.equal(restored.levelStates.primary.grandStarted, true);
+  assert.equal(restored.attempts[qid].count, 1, '刷新后大检测作答进度应保留');
 });
 
 console.log(`\n========== 汇总: ${pass} PASS / ${fail} FAIL ==========`);

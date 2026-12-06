@@ -1207,8 +1207,64 @@ function completeChapterAndAdvance(chIdx) {
     state.current.qid = engine.chapterQuestions(course, state.levelId, nextIdx)[0]?.id || null;
     ui.view = 'question'; render(); return;
   }
-  ui.stage = 'comprehensive'; ui.gate = 'comprehensive'; ui.view = 'gate';
-  render();
+  // 所有章节走完，直接进入综合题，不停手点关口
+  enterComprehensive();
+}
+
+/** 直接进入综合总习题（不经过手点 gate） */
+function enterComprehensive() {
+  const lv = course.levels.find((l) => l.id === state.levelId);
+  engine.switchMode(state, 'comprehensive');
+  ui.stage = 'comprehensive'; ui.gate = null; ui.feedback = null;
+  const qids = engine.consolidationQuestions(course, lv.id);
+  if (!qids.length) { enterWrongBank(); return; }
+  goToQuestion(qids[0].id);
+}
+
+/** 直接进入全书错题库；已清空则直接进大检测 */
+function enterWrongBank() {
+  const ls = state.levelStates[state.levelId];
+  if (ls.wrongIds.length) {
+    engine.switchMode(state, 'wrong');
+    ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
+    goToQuestion(ls.wrongIds[0]);
+    return;
+  }
+  enterGrand();
+}
+
+/**
+ * 进入大检测：首次进入时清空旧作答、所有题重做；
+ * 若已有大检测进度（刷新恢复），则续做，不重复清空。
+ */
+function enterGrand() {
+  const chk = engine.checkLevelClear(state, course);
+  if (!engine.chaptersAllDone(state, course) || !engine.isComprehensiveDone(state, course) || !chk.wrongCleared) {
+    resumeFlow(); return;
+  }
+  const ls = state.levelStates[state.levelId];
+  // 首次进入（grandStarted=false）才清空旧作答重开；进行中/刷新续做不清
+  if (!ls.grandStarted) engine.markGrandStarted(state, course);
+  engine.switchMode(state, 'grand');
+  ui.stage = 'grand'; ui.gate = null; ui.feedback = null;
+  const qids = engine.getQueue(state, course);
+  if (!qids.length) { finishGrand(); return; }
+  goToQuestion(qids[0]);
+}
+
+/** 大检测作答完成 → 直接进入大检测错题本 */
+function finishGrand() {
+  engine.markGrandQueueDone(state, course);
+  const ls = state.levelStates[state.levelId];
+  if (ls.wrongIds.length) {
+    engine.switchMode(state, 'grandWrong');
+    ui.stage = 'grandWrong'; ui.gate = null; ui.feedback = null;
+    goToQuestion(ls.wrongIds[0]);
+    return;
+  }
+  engine.finishGrandWrongClear(state, course);
+  ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
+  ui.feedback = null; render();
 }
 
 function exitReview() {
@@ -1221,7 +1277,10 @@ function resumeFlow() {
   const lv = course.levels.find((l) => l.id === state.levelId);
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.feedback = null;
   if (engine.getQueue(state, course, 'chapterReview').length) {
-    ui.stage = 'chapters'; ui.gate = 'chapterReview'; ui.view = 'gate'; render(); return;
+    engine.switchMode(state, 'chapterReview');
+    ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
+    goToQuestion(engine.getQueue(state, course, 'chapterReview')[0]);
+    return;
   }
   const chs = engine.chapterSections(course, lv.id);
   const chIdx = engine.currentChapterIndex(state, course, lv.id);
@@ -1234,14 +1293,18 @@ function resumeFlow() {
     state.current.qid = engine.chapterQuestions(course, lv.id, chIdx)[0]?.id || null;
     ui.view = 'question'; render(); return;
   }
-  if (!engine.isComprehensiveDone(state, course, lv.id)) {
-    ui.stage = 'comprehensive'; ui.gate = 'comprehensive'; ui.view = 'gate'; render(); return;
-  }
+  if (!engine.isComprehensiveDone(state, course, lv.id)) { enterComprehensive(); return; }
   const ls = state.levelStates[lv.id];
-  if (ls.wrongIds.length) { ui.stage = 'clearWrong'; ui.gate = 'clearWrong'; ui.view = 'gate'; render(); return; }
-  if (!ls.grandDone) { ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate'; render(); return; }
-  if (!ls.grandWrongCleared) { ui.stage = 'grandWrong'; ui.gate = 'grandWrong'; ui.view = 'gate'; render(); return; }
-  ui.view = 'levelcleared'; render();
+  if (ls.wrongIds.length) { enterWrongBank(); return; }
+  if (!ls.grandDone) { enterGrand(); return; }
+  if (!ls.grandWrongCleared) {
+    engine.switchMode(state, 'grandWrong');
+    ui.stage = 'grandWrong'; ui.gate = null; ui.feedback = null;
+    const qids = engine.getQueue(state, course);
+    if (qids.length) { goToQuestion(qids[0]); return; }
+    engine.finishGrandWrongClear(state, course);
+  }
+  ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone'; render();
 }
 
 function goNext() {
@@ -1305,13 +1368,12 @@ function goNext() {
   }
   if (mode === 'comprehensive') {
     engine.markComprehensiveDone(state);
-    ui.stage = 'clearWrong'; ui.gate = 'clearWrong'; ui.view = 'gate';
-    ui.feedback = null; render(); return;
+    enterWrongBank();   // 综合做完自动进错题库（已清空则直接大检测）
+    return;
   }
   if (mode === 'grand') {
-    engine.markGrandQueueDone(state, course);
-    ui.stage = 'grandWrong'; ui.gate = 'grandWrong'; ui.view = 'gate';
-    ui.feedback = null; render(); return;
+    finishGrand();      // 大检测做完自动进大检测错题本
+    return;
   }
   if (mode === 'grandWrong') {
     // 大检测错题本清空后（此处队列已为空）才结束；上面 next 存在时已继续清下一题
@@ -1320,14 +1382,12 @@ function goNext() {
     ui.feedback = null; render(); return;
   }
   if (mode === 'wrong') {
-    // 全书错题库清空，进入大检测关口
-    ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate';
-    ui.feedback = null; render(); return;
+    // 全书错题库清空，直接进入大检测（所有题重做）
+    enterGrand();
+    return;
   }
-  // 兜底：未知模式也走正常关口，绝不能落回 'section'（不是有效视图，
-  // 会按 state.current.qid 重新渲染刚做过的题，造成"错题没清掉"的假象）。
-  ui.stage = 'grand'; ui.gate = 'grand'; ui.view = 'gate';
-  ui.feedback = null; render();
+  // 兜底：未知模式按当前进度自动恢复，不停手点关口
+  resumeFlow();
 }
 
 async function submitAnswer(manual = false) {
@@ -1584,9 +1644,7 @@ root.addEventListener('click', (e) => {
     if (key === 'chapters') {
       resumeFlow();
     } else if (key === 'grand') {
-      const ls = state.levelStates[state.levelId];
-      ui.stage = ls.grandDone ? 'grandWrong' : 'grand';
-      ui.gate = ui.stage; ui.view = 'gate'; ui.feedback = null; render();
+      enterGrand();
     } else if (key === 'wrong') {
       openWrongBank();
     }
@@ -1678,36 +1736,15 @@ root.addEventListener('click', (e) => {
   }
 
   if (act === 'gate-comprehensive') {
-    if (!engine.chaptersAllDone(state, course)) { showToast('先把所有章节走完才能做综合题', 'warn'); resumeFlow(); return; }
-    engine.switchMode(state, 'comprehensive');
-    ui.stage = 'comprehensive'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course);
-    if (!qids.length) { showToast('暂无综合检测题', 'warn'); return; }
-    goToQuestion(qids[0]);
-    return;
+    enterComprehensive(); return;
   }
 
   if (act === 'gate-clear-wrong') {
-    if (!engine.isComprehensiveDone(state, course)) { showToast('先完成综合总习题', 'warn'); resumeFlow(); return; }
-    engine.switchMode(state, 'wrong');
-    ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course);
-    if (!qids.length) { ui.gate = 'grand'; ui.view = 'gate'; render(); return; }
-    goToQuestion(qids[0]);
-    return;
+    enterWrongBank(); return;
   }
 
   if (act === 'gate-grand') {
-    const chk = engine.checkLevelClear(state, course);
-    if (!engine.chaptersAllDone(state, course) || !engine.isComprehensiveDone(state, course) || !chk.wrongCleared) {
-      showToast('请先走完章节、综合题并清空全书错题', 'warn'); resumeFlow(); return;
-    }
-    engine.markGrandStarted(state);
-    ui.stage = 'grand'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course);
-    if (!qids.length) { showToast('暂无题目', 'warn'); return; }
-    goToQuestion(qids[0]);
-    return;
+    enterGrand(); return;
   }
 
   if (act === 'gate-grand-wrong') {

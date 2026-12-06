@@ -198,22 +198,9 @@ async function pickDirFlow() {
   }
 }
 
-async function ensureReady() {
-  if (!store.isFsSupported()) return true;
-  if (store.hasDirectory()) return true;
-  try {
-    await store.pickDirectory();
-    courses = await store.listCourses();
-    return true;
-  } catch (e) {
-    if (e && e.name !== 'AbortError') showToast('设置目录失败：' + (e.message || e), 'warn');
-    render();
-    return false;
-  }
-}
-
 async function importMarkdown(md, filename) {
-  if (!await ensureReady()) return;
+  // 开箱即用：不强制弹目录选择器。有目录就写磁盘，没有就走 localStorage 降级，
+  // 之后用户选目录时 pickDirectory() 会把降级模式的课程迁移过去，不丢数据。
   // G1：先校验后写盘。坏内容不入库、不清进度。
   try {
     parseCourse(md); // G2 严格解析 + G3 结构断言全部在此完成
@@ -418,7 +405,9 @@ function renderWelcome() {
   const needSetup = store.isFsSupported() && !store.hasDirectory();
   const storageTip = store.hasDirectory()
     ? '课程与进度保存在你选择的本地目录中，刷新后自动恢复。'
-    : (store.isFsSupported() ? '尚未选择学习数据目录，导入课程前需要先选一个本地文件夹。' : '当前为浏览器存储模式。');
+    : (store.isFsSupported()
+        ? '当前为浏览器存储模式，可直接体验或导入课程；选一个本地数据目录可获得磁盘级持久化。'
+        : '当前为浏览器存储模式，可直接体验或导入课程。');
   return `
     <div class="welcome">
       <div class="welcome-glow"></div>
@@ -430,9 +419,9 @@ function renderWelcome() {
         ${warning ? `<div class="storage-notice">⚠ ${escapeHtml(warning)}</div>` : ''}
         ${needSetup ? `
           <div class="setup-block">
-            <b>第一步：选择学习数据目录</b>
-            <p class="dim">课程 Markdown 和进度都会写进这个文件夹，刷新后自动恢复。建议选一个专门存放学习数据的文件夹。</p>
-            <button class="btn primary lg" data-act="choose-directory">选择学习数据目录</button>
+            <b>可选：选择本地数据目录（推荐）</b>
+            <p class="dim">不选也能直接体验——课程会存在浏览器里。选一个本地文件夹可获得磁盘级持久化，已有课程会自动迁移过去，不会丢失。</p>
+            <button class="btn ghost lg" data-act="choose-directory">选择学习数据目录</button>
           </div>` : ''}
         ${courses.length ? `
           <div class="welcome-courses">
@@ -1877,17 +1866,17 @@ function safeRender() {
   await store.init();
   loadGlobalSettings(); // 渲染欢迎页前恢复 Key，无课程时设置弹窗也能回显
   courses = await store.listCourses();
-  if (!store.isFsSupported() || store.hasDirectory()) {
-    const last = await store.getLastCourse();
-    const key = last && courses.includes(last) ? last : courses[0];
-    if (key) {
-      try {
-        await openCourse(key);
-        return;
-      } catch (e) {
-        console.error('加载课程失败', e);
-        showToast(formatContentError(e), 'warn');
-      }
+  // 无论磁盘模式还是降级模式，都恢复上次课程——降级模式的课程存在 localStorage，
+  // 刷新后同样能自动回来，不必先选目录。
+  const last = await store.getLastCourse();
+  const key = last && courses.includes(last) ? last : courses[0];
+  if (key) {
+    try {
+      await openCourse(key);
+      return;
+    } catch (e) {
+      console.error('加载课程失败', e);
+      showToast(formatContentError(e), 'warn');
     }
   }
   safeRender();

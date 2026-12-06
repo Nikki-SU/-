@@ -13,5 +13,8 @@ for (const f of ['index.html', 'styles.css', 'prompt.txt']) {
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dist, f));
 }
 fs.cpSync(path.join(root, 'src-web'), path.join(dist, 'src-web'), { recursive: true });
+if (fs.existsSync(path.join(root, 'fonts'))) {
+  fs.cpSync(path.join(root, 'fonts'), path.join(dist, 'fonts'), { recursive: true });
+}
 
 console.log('✓ dist 构建完成（纯静态站点，零依赖）');

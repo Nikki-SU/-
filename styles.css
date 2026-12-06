@@ -1,7 +1,37 @@
 /* ============================================================
    学习系统 · 视觉设计
    图形导航：左栏内滚 + 纯图形流程条 + 单块内容区
+   字体：Claude 配对方案 —— 正文 AnthropicSerif + 思源宋体，
+         界面 AnthropicSans + MiSans（子集字体，本地内嵌）
    ============================================================ */
+
+@font-face {
+  font-family: 'AnthropicSerif';
+  src: url('fonts/AnthropicSerif.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'NotoSerifSC';
+  src: url('fonts/NotoSerifSC.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'AnthropicSans';
+  src: url('fonts/AnthropicSans.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MiSans';
+  src: url('fonts/MiSans-Regular.ttf') format('truetype');
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MiSans';
+  src: url('fonts/MiSans-Medium.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
 
 :root {
   /* Claude 设计语言：单一赤陶品牌色 + 纯白分层 + 极细边框 + 中性暖灰文字。
@@ -61,6 +91,11 @@
 
   /* Claude 以 500 字重为主 */
   --fw: 500;
+
+  /* 字体配对：正文典雅宋体（Anthropic 英文 + 思源宋体中文），界面无衬线（Anthropic Sans + MiSans） */
+  --font-ui: 'AnthropicSans', 'MiSans', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
+  --font-prose: 'AnthropicSerif', 'NotoSerifSC', 'Songti SC', 'Source Han Serif SC', serif;
+
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
 
@@ -74,7 +109,7 @@ html, body {
   overflow: hidden;
   background: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Source Han Sans SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-ui);
   font-weight: var(--fw);
   -webkit-font-smoothing: antialiased;
 }
@@ -142,7 +177,7 @@ button { cursor: pointer; }
   width: 36px; height: 36px; flex: none;
   border-radius: var(--r-md);
   background: var(--primary); color: #fff;
-  font-family: "Songti SC", "Source Han Serif SC", Georgia, serif; /* Claude 品牌字用衬线 */
+  font-family: var(--font-prose); /* Claude 品牌字用衬线 */
   font-size: var(--fs-3); font-weight: 600;
   display: grid; place-items: center;
 }
@@ -373,6 +408,7 @@ button { cursor: pointer; }
   line-height: 1.25; color: var(--ink); letter-spacing: -.02em; text-wrap: balance;
 }
 .prose-card {
+  font-family: var(--font-prose);
   background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-md);
   padding: 14px 16px; line-height: var(--lh-body); color: var(--ink-2); font-size: var(--fs-3); margin-bottom: 12px;
 }
@@ -380,7 +416,7 @@ button { cursor: pointer; }
   border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px 20px;
   margin-bottom: 12px; background: var(--surface);
 }
-.learn-card-body { line-height: var(--lh-body); font-size: var(--fs-3); color: var(--ink-2); }
+.learn-card-body { font-family: var(--font-prose); line-height: var(--lh-body); font-size: var(--fs-3); color: var(--ink-2); }
 .card-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
 .btn-arrow { font-size: 17px; line-height: 1; opacity: .9; }
 .action-hint { margin: 12px 0 0; font-size: var(--fs-1); color: var(--dim); }
@@ -399,9 +435,10 @@ button { cursor: pointer; }
 
 /* ---------------- 题目与作答 ---------------- */
 .question-view { padding-top: 8px; }
-.q-content { font-size: var(--fs-4); line-height: var(--lh-body); font-weight: 500; margin-bottom: 24px; color: var(--ink); }
+.q-content { font-family: var(--font-prose); font-size: var(--fs-4); line-height: 1.6; font-weight: 500; margin-bottom: 24px; color: var(--ink); }
 .options { display: flex; flex-direction: column; gap: 10px; }
 .option {
+  font-family: var(--font-prose);
   display: flex; align-items: flex-start; gap: 12px;
   width: 100%; text-align: left;
   background: #fff; border: 1.5px solid var(--line); border-radius: var(--r-md);
@@ -452,6 +489,7 @@ button { cursor: pointer; }
   animation: spin .7s linear infinite;
 }
 .readonly-answer {
+  font-family: var(--font-prose);
   border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface);
   padding: 14px 16px; font-size: var(--fs-3); line-height: var(--lh-body);
 }
@@ -501,6 +539,7 @@ button { cursor: pointer; }
 .point.hit { background: var(--ok-soft); color: #166534; }
 .point.miss { background: var(--no-soft); color: #9f1239; }
 .fb-explain {
+  font-family: var(--font-prose);
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md);
   padding: 14px 16px; font-size: var(--fs-2); line-height: var(--lh-body); color: var(--ink-2);
   margin-bottom: 6px;
@@ -584,11 +623,11 @@ button { cursor: pointer; }
 .logo-mark {
   width: 60px; height: 60px; margin: 0 auto 20px; border-radius: var(--r-lg);
   background: var(--primary); color: #fff;
-  font-family: "Songti SC", "Source Han Serif SC", Georgia, serif;
-  font-size: var(--fs-5); font-weight: 600; display: grid; place-items: center;
+  font-family: var(--font-prose);
+  font-size: 26px; font-weight: 600; display: grid; place-items: center;
 }
 .welcome-card h1 { margin: 0 0 10px; font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
-.welcome-sub { color: var(--ink-2); line-height: var(--lh-body); margin: 0 auto 28px; max-width: 520px; font-size: var(--fs-2); }
+.welcome-sub { font-family: var(--font-prose); color: var(--ink-2); line-height: var(--lh-body); margin: 0 auto 28px; max-width: 520px; font-size: var(--fs-3); }
 .welcome-features {
   display: grid; grid-template-columns: repeat(3, 1fr);
   gap: 12px; text-align: left; margin-bottom: 30px;

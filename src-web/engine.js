@@ -762,7 +762,11 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
     }
   }
 
-  const showExplanation = isFirst || !correct;
+  // 解析弹出规则：
+  // - 做错：一律弹（任何模式）
+  // - 做对：普通模式仅第一次弹；大检测(grand)是原题重做，做对不弹，只有错题弹
+  const inGrand = mode === 'grand';
+  const showExplanation = !correct || (isFirst && !inGrand);
   // 做错后点解析卡片一律原地重做（第一次、之后都一样），符合错题生命周期
   const retryInPlace = !correct;
 

@@ -211,16 +211,19 @@ export function markChapterDone(state, course, chIdx) {
  * 若本章卡片/例题/题都做完且本章错题清空，就补打 markChapterDone。
  */
 export function repairChapterCompletion(state, course, levelId, chIdx) {
-  if (!isChapterDone(state, course, levelId, chIdx) &&
-      chapterStudyComplete(state, course, levelId, chIdx) &&
-      chapterReviewCleared(state, course, levelId, chIdx)) {
-    const prevLevel = state.levelId;
-    state.levelId = levelId;
-    markChapterDone(state, course, chIdx);
-    state.levelId = prevLevel;
-    return true;
-  }
-  return false;
+  // "完成"的实质是本章正式题都做过；卡片/例题标记可能因刷新或回看丢失，不作为硬门槛
+  const ls = state.levelStates[levelId];
+  const ch = chapterSections(course, levelId)[chIdx];
+  if (!ls || !ch || isChapterDone(state, course, levelId, chIdx)) return false;
+  const qs = chapterQuestions(course, levelId, chIdx);
+  const studied = ls.studiedIds || [];
+  const allQsDone = qs.length > 0 && qs.every((q) => studied.includes(q.id));
+  if (!allQsDone || !chapterReviewCleared(state, course, levelId, chIdx)) return false;
+  const prevLevel = state.levelId;
+  state.levelId = levelId;
+  markChapterDone(state, course, chIdx);
+  state.levelId = prevLevel;
+  return true;
 }
 
 /** 各章（卡片+例题+习题+章末+本章错题）是否全部完成 */

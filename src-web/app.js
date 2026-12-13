@@ -1675,6 +1675,8 @@ root.addEventListener('click', (e) => {
   if (act === 'open-chapter') {
     const idx = Number(el.dataset.chapter);
     const lv = course.levels.find((l) => l.id === state.levelId);
+    // 若上一章实际已做完但标记缺失（刷新/回看打断），先自愈再判断解锁
+    engine.chapterSections(course, lv.id).forEach((_, i) => engine.repairChapterCompletion(state, course, lv.id, i));
     if (!engine.isChapterUnlocked(state, course, lv.id, idx)) {
       showToast('先完成上一章，才能解锁本章', 'warn'); return;
     }

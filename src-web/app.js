@@ -604,8 +604,7 @@ function renderCardView(lv) {
       </article>
       <div class="card-actions">
         ${parts.example
-          ? `<button class="btn primary" data-act="card-example">做本卡例题 <span class="btn-arrow">→</span></button>
-             <button class="btn ghost" data-act="card-done">跳过，直接做题</button>`
+          ? `<button class="btn primary" data-act="card-example">做本卡例题 <span class="btn-arrow">→</span></button>`
           : `<button class="btn primary" data-act="card-done">学完，开始做题 <span class="btn-arrow">→</span></button>`}
       </div>
       ${parts.example ? '<p class="action-hint">建议先做例题巩固，再进入习题</p>' : ''}
@@ -1240,6 +1239,8 @@ function enterWrongBank() {
 function enterGrand() {
   const chk = engine.checkLevelClear(state, course);
   if (!engine.chaptersAllDone(state, course) || !engine.isComprehensiveDone(state, course) || !chk.wrongCleared) {
+    // 守卫拦住：还原入口高亮，别让用户以为进了大检测却还在学习内容
+    ui.entry = 'chapters';
     resumeFlow(); return;
   }
   const ls = state.levelStates[state.levelId];

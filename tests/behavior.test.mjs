@@ -472,5 +472,25 @@ await check('g14) 空壳内容（0 卡 0 题）→ 报错', async () => {
   assert.throws(() => parseStrict('# 初级\n\n本级别题型：单选\n\n## 全书概览\n只有概览没有题。\n'), /0 张卡片|空壳|解析结果为空/);
 });
 
+/* ================= BUG 回归：例题必做 + 大检测守卫标题 ================= */
+
+await check('h1) 有例题的卡片不出现「跳过，直接做题」按钮', async () => {
+  await importCourse(FLOW_MD);
+  // FLOW_MD 第一张卡有讲解例题；卡片视图里只应能「做本卡例题」，不应有跳过
+  assert(!root.innerHTML.includes('跳过，直接做题'), '有例题时不应出现跳过按钮');
+  assert(root.innerHTML.includes('做本卡例题'), '应出现做本卡例题按钮');
+});
+
+await check('h2) 未解锁大检测时点入口，顶栏不应显示「大检测」', async () => {
+  await importCourse(FLOW_MD);
+  // 全新课程：前面没做完，大检测未解锁
+  const grandBtn = root.innerHTML.match(/data-act="entry" data-entry="grand"/);
+  assert(grandBtn, '应有大检测入口');
+  click('entry', { entry: 'grand' }); await flush();
+  const label = root.innerHTML.match(/class="stage-label">([^<]*)</);
+  assert(label, '应渲染阶段标签');
+  assert(!/大检测/.test(label[1]), '守卫拦住后顶栏不应仍显示大检测，实际=' + label[1]);
+});
+
 console.log(`\n========== 汇总: ${pass} PASS / ${fail} FAIL ==========`);
 process.exit(fail ? 1 : 0);

@@ -204,6 +204,25 @@ export function markChapterDone(state, course, chIdx) {
   saveState(state);
 }
 
+/**
+ * 修复"章已实际做完但没打完成标记"的中间态。
+ * 场景：做完一章最后一题后若被刷新/回看打断，没走 goNext 的 completeChapterAndAdvance，
+ * chapterDone 没写入，导致下一章被 isChapterUnlocked 误锁死。
+ * 若本章卡片/例题/题都做完且本章错题清空，就补打 markChapterDone。
+ */
+export function repairChapterCompletion(state, course, levelId, chIdx) {
+  if (!isChapterDone(state, course, levelId, chIdx) &&
+      chapterStudyComplete(state, course, levelId, chIdx) &&
+      chapterReviewCleared(state, course, levelId, chIdx)) {
+    const prevLevel = state.levelId;
+    state.levelId = levelId;
+    markChapterDone(state, course, chIdx);
+    state.levelId = prevLevel;
+    return true;
+  }
+  return false;
+}
+
 /** 各章（卡片+例题+习题+章末+本章错题）是否全部完成 */
 export function chaptersAllDone(state, course, levelId = state.levelId) {
   const chs = chapterSections(course, levelId);

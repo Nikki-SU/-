@@ -1284,6 +1284,8 @@ function resumeFlow() {
     return;
   }
   const chs = engine.chapterSections(course, lv.id);
+  // 刷新/回看可能打断章末的标记写入；先把"实际已做完"的章补上完成标记，避免下一章误锁
+  chs.forEach((_, i) => engine.repairChapterCompletion(state, course, lv.id, i));
   const chIdx = engine.currentChapterIndex(state, course, lv.id);
   if (chIdx < chs.length && !engine.isChapterDone(state, course, lv.id, chIdx)) {
     state.current.chapterIdx = chIdx;

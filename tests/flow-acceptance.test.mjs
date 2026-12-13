@@ -187,6 +187,28 @@ check('5d 大检测：做错弹解析', () => {
   assert.equal(r.showExplanation, true, '大检测做错应弹解析');
 });
 
+/* ============ 6. 刷新/回看打断后自动补章完成标记（阻塞 bug 回归） ============ */
+check('6a 章内题全做完但 chapterDone 缺失时，repairChapterCompletion 补标记并解锁下一章', () => {
+  const s = engine.createInitialState(course, '章完成修复');
+  const ch0 = engine.chapterSections(course, 'primary')[0];
+  // 模拟：把第1章所有卡片读掉、题都做对，但没走 goNext 的 markChapterDone
+  const cards = engine.sectionCards(course, 'primary', ch0.id);
+  cards.forEach((c) => {
+    engine.markCardRead(s, c.id);
+    if (engine.hasCardExample(c)) engine.markExampleDone(s, c.id);
+  });
+  engine.chapterQuestions(course, 'primary', 0).forEach((q) => {
+    s.current.mode = 'study'; s.current.qid = q.id;
+    engine.commitAnswer(s, course, q.id, 'text:对', evalCorrect);
+  });
+  assert.equal(engine.isChapterDone(s, course, 'primary', 0), false, '前置：还没打完成标记');
+  assert.equal(engine.isChapterUnlocked(s, course, 'primary', 1), false, '前置：第2章还锁着');
+  // 修复函数应补标记
+  engine.repairChapterCompletion(s, course, 'primary', 0);
+  assert.equal(engine.isChapterDone(s, course, 'primary', 0), true, '应补上第1章完成标记');
+  assert.equal(engine.isChapterUnlocked(s, course, 'primary', 1), true, '第2章应解锁');
+});
+
 console.log('\n========== 汇总: ' + pass + ' PASS / ' + fail + ' FAIL ==========');
 console.log(JSON.stringify(results, null, 2));
 process.exit(fail ? 1 : 0);

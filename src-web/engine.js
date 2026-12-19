@@ -5,6 +5,7 @@
  */
 
 import { findQuestion, countBlanks, hasCardExample, parseCardExample } from './parser.js';
+import { shuffleWithSeed, newShuffleSeed } from './shuffle.js';
 
 // 严格例题解析：删除了原 deriveExampleAnswer（正则猜答案），改为显式字段。
 // re-export 保持 app.js 的 import 路径不变。
@@ -182,24 +183,27 @@ export function chapterStudyComplete(state, course, levelId, chIdx) {
   return cardsOk && qsOk;
 }
 
-/** 本章错题本是否清空（chapterReviewIds 中不再有属于本章的题） */
+/**
+ * 本章错题是否清空：错题库（wrongIds）里不再有属于本章的题。
+ * 本章错题不单独记账，而是按题目内容（它属于哪一章）从错题库里推导——
+ * 同一道题无论在哪一关做错，都只进错题库一本账，避免两本账不同步把章锁死。
+ */
 export function chapterReviewCleared(state, course, levelId, chIdx) {
   const scope = chapterScopeIds(course, levelId, chIdx);
   if (!scope) return true;
   const ls = state.levelStates[levelId];
   if (!ls) return false;
   const inChapter = new Set(chapterQuestions(course, levelId, chIdx).map((q) => q.id));
-  return !(ls.chapterReviewIds || []).some((id) => inChapter.has(id));
+  return !(ls.wrongIds || []).some((id) => inChapter.has(id));
 }
 
-/** 完成一章：写入 chapterDone，并清掉本章残留的错题标记（含全书错题库） */
+/** 完成一章：写入 chapterDone，并清掉错题库里本章残留的错题（章末已重做清空，这里是兜底） */
 export function markChapterDone(state, course, chIdx) {
   const ch = chapterSections(course, state.levelId)[chIdx];
   if (!ch) return;
   const ls = ensureLevelArrays(state.levelStates[state.levelId]);
   if (!ls.chapterDone.includes(ch.id)) ls.chapterDone.push(ch.id);
   const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
-  ls.chapterReviewIds = (ls.chapterReviewIds || []).filter((id) => !inChapter.has(id));
   ls.wrongIds = (ls.wrongIds || []).filter((id) => !inChapter.has(id));
   saveState(state);
 }
@@ -385,6 +389,9 @@ export function createInitialState(course, courseKey = '') {
     levelStates,
     attempts: {},
     current: { mode: 'study', qid: null, index: 0, chapterIdx: 0 },
+    examSeed: 1,            // 检测题序种子：每次进入大检测/终极检测重新生成
+    final: { started: false, done: false, cleared: false, wrongIds: [] }, // 终极检测（三级混合）进度
+    wrongExit: null,        // 错题库清空后的去向：'chapter'|'grand'|'final'，刷新不丢
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -414,6 +421,9 @@ export function loadState(course, courseKey = '', saved = null) {
       settings: { ...base.settings, ...(saved.settings || {}) },
       levelStates: mergedLevelStates,
       attempts: saved.attempts || {},
+      examSeed: saved.examSeed || 1,
+      final: { ...base.final, ...(saved.final || {}) },
+      wrongExit: saved.wrongExit || null,
     };
     // 迁移旧存档：此前例题不可作答、章节不分级；按已学卡片/已做题目回填新字段，
     // 避免老用户被新流程卡死。新存档原样保留。
@@ -472,6 +482,28 @@ export function levelQuestions(course, levelId) {
   return lv ? lv.questions : [];
 }
 
+/**
+ * 检测题池：例题 + 习题的题号列表（检测不带卡片，只做例题和习题）。
+ * - levelId 给定 → 本级；不给定 → 三级全部（终极检测）。
+ * 例题 id 形如 <cardId>-example，和正式题同构，findQuestion 能查到。
+ */
+export function examQuestionIds(course, levelId = null) {
+  const levels = levelId ? course.levels.filter((l) => l.id === levelId) : course.levels;
+  const ids = [];
+  for (const lv of levels) {
+    for (const card of lv.cards) {
+      if (hasCardExample(card)) ids.push(`${card.id}-example`);
+    }
+    for (const q of lv.questions) ids.push(q.id);
+  }
+  return ids;
+}
+
+/** 按种子打乱题号列表（大检测/终极检测每次进入都换种子，防止记住顺序等于记住答案） */
+export function shuffledExamIds(course, levelId, seed) {
+  return shuffleWithSeed(examQuestionIds(course, levelId), seed);
+}
+
 export function getQueue(state, course, mode = state.current.mode) {
   const qs = levelQuestions(course, state.levelId);
   const ls = state.levelStates[state.levelId];
@@ -480,18 +512,20 @@ export function getQueue(state, course, mode = state.current.mode) {
     const chIdx = currentChapterIndex(state, course, state.levelId);
     return chapterQuestions(course, state.levelId, chIdx).map((q) => q.id);
   }
-  // 本章错题回顾：只重做属于当前章的错题
+  // 本章错题回顾：从错题库里按内容取属于当前章的错题（不再单独记账）
   if (mode === 'chapterReview') {
     const chIdx = currentChapterIndex(state, course, state.levelId);
     const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
-    return (ls?.chapterReviewIds || []).filter((id) => inChapter.has(id));
+    return (ls?.wrongIds || []).filter((id) => inChapter.has(id));
   }
   // 全书综合总习题：期中 → 期末 → 全书补漏
   if (mode === 'comprehensive') return consolidationQuestions(course, state.levelId).map((q) => q.id);
-  // 大检测：全书所有题重过一遍
-  if (mode === 'grand') return qs.map((q) => q.id);
+  // 大检测：本级例题+习题，按种子打乱（不带卡片，与首次对错无关）
+  if (mode === 'grand') return shuffledExamIds(course, state.levelId, state.examSeed || 1);
+  // 终极检测：三级所有例题+习题，按种子打乱
+  if (mode === 'final') return shuffledExamIds(course, null, state.examSeed || 1);
   // 大检测错题本 / 全书错题本：当前积累的错题
-  if (mode === 'grandWrong' || mode === 'wrong') return [...(ls?.wrongIds || [])];
+  if (mode === 'grandWrong' || mode === 'wrong' || mode === 'finalWrong') return [...(ls?.wrongIds || [])];
   return [...(ls?.wrongIds || [])];
 }
 
@@ -517,10 +551,11 @@ export function switchMode(state, mode) {
 }
 
 /**
- * 进入大检测：把本级所有题当作全新题重做。
- * - 清空本级正式题的 attempts（否则旧的 lastCorrect 会让题显示只读答案，无法重做）；
- * - 清空错题库/本章回顾队列，从干净状态开始；
- * - 保留 studiedIds（历史学习记录）和例题 attempts（例题不属于大检测）。
+ * 进入大检测：把本级所有检测题（例题+习题）当作全新题重做。
+ * - 重新生成题序种子，打乱本级所有题目；
+ * - 清空本级检测题的 attempts（否则旧的 lastCorrect 会让题显示只读答案，无法重做）；
+ * - 清空错题库，从干净状态开始；
+ * - 保留 studiedIds 等历史学习记录。
  * course 可选：不传时只重置标志，兼容旧调用。
  */
 export function markGrandStarted(state, course) {
@@ -529,10 +564,9 @@ export function markGrandStarted(state, course) {
   ls.grandStarted = true;       // 标记大检测已开始，刷新续做不再重复清空
   ls.grandWrongCleared = false;
   ls.wrongIds = [];
-  ls.chapterReviewIds = [];
+  state.examSeed = newShuffleSeed();
   if (course) {
-    const lv = course.levels.find((l) => l.id === state.levelId);
-    const ids = new Set((lv ? lv.questions : []).map((q) => q.id));
+    const ids = new Set(examQuestionIds(course, state.levelId));
     for (const qid of Object.keys(state.attempts)) {
       if (ids.has(qid)) delete state.attempts[qid];
     }
@@ -720,8 +754,8 @@ ${answerText}${judgeHint}`;
  * 应用一次作答结果。
  * 规则要点：
  * - 第一次作答：无论对错都弹解析；之后做对不弹、做错弹并原地重做。
- * - study：做错记入本章错题回顾（chapterReviewIds）与全书错题库；
- * - chapterReview / grandWrong / wrong / grand：做对才从全书错题库移出，题号不变；
+ * - study：做错只记入错题库（wrongIds）；本章错题按题目所属章节从错题库推导，不另记账；
+ * - chapterReview / grandWrong / wrong / grand：做对才从错题库移出，题号不变；
  * - review=true（回顾已完成章节）：只判分展示，不改任何进度/错题。
  */
 export function commitAnswer(state, course, qid, answer, evaluation, review = false) {
@@ -735,7 +769,7 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
   const mode = state.current.mode;
 
   if (review) {
-    // 回顾模式：绝不写 studiedIds / wrongIds / chapterReviewIds，不触发过关
+    // 回顾模式：绝不写 studiedIds / wrongIds，不触发过关
     return {
       correct,
       score: evaluation.score ?? 0,
@@ -751,7 +785,11 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
     };
   }
 
-  const wasWrong = ls.wrongIds.includes(qid);
+  // 终极检测用独立错题库（三级混合，不属于任何一级）；其它模式用本级错题库。
+  const isFinal = mode === 'final' || mode === 'finalWrong';
+  if (isFinal && !Array.isArray(state.final.wrongIds)) state.final.wrongIds = [];
+  const wrongList = isFinal ? state.final.wrongIds : ls.wrongIds;
+  const wasWrong = wrongList.includes(qid);
   let removedFromWrong = false;
   let clearedNow = false;
 
@@ -764,31 +802,26 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
 
   if (!ls.studiedIds.includes(qid)) ls.studiedIds.push(qid);
 
-  // 这些模式下做对才把题从全书错题库移出
-  const inWrongMode = ['wrong', 'grand', 'grandWrong', 'chapterReview'].includes(mode);
+  // 只有在错题库里做对才移出错题库。大检测/终极检测属于"检测轮"：
+  // 做错即时更正一遍但仍留错题库，等整轮做完再统一进错题库清，所以这里不算。
+  const inWrongMode = ['wrong', 'grandWrong', 'finalWrong', 'chapterReview'].includes(mode);
 
   if (!correct) {
-    if (!ls.wrongIds.includes(qid)) ls.wrongIds.push(qid);
-    if ((mode === 'study' || mode === 'chapterReview') && !ls.chapterReviewIds.includes(qid)) {
-      ls.chapterReviewIds.push(qid);
-    }
-  } else {
-    if (inWrongMode && wasWrong) {
-      ls.wrongIds = ls.wrongIds.filter((x) => x !== qid);
-      removedFromWrong = true;
-      clearedNow = ls.wrongIds.length === 0;
-    }
-    // study 模式做对不移除本章错题标记：错过的题要到「本章错题回顾」关做对才移出
-    if (mode === 'chapterReview') {
-      ls.chapterReviewIds = ls.chapterReviewIds.filter((x) => x !== qid);
-    }
+    // 做错只进错题库一本账；本章错题由题目所属章节推导，无需第二本账
+    if (!wrongList.includes(qid)) wrongList.push(qid);
+  } else if (inWrongMode && wasWrong) {
+    // study 模式做对不移出：即时改对只算纠正，要到章末错题库重做做对才算真记住
+    const at = wrongList.indexOf(qid);
+    if (at >= 0) wrongList.splice(at, 1);
+    removedFromWrong = true;
+    clearedNow = wrongList.length === 0;
   }
 
   // 解析弹出规则：
   // - 做错：一律弹（任何模式）
-  // - 做对：普通模式仅第一次弹；大检测(grand)是原题重做，做对不弹，只有错题弹
-  const inGrand = mode === 'grand';
-  const showExplanation = !correct || (isFirst && !inGrand);
+  // - 做对：普通模式仅第一次弹；检测轮（大检测/终极检测）是原题重做，做对不弹，只有错题弹
+  const inExam = mode === 'grand' || mode === 'final' || mode === 'finalWrong';
+  const showExplanation = !correct || (isFirst && !inExam);
   // 做错后点解析卡片一律原地重做（第一次、之后都一样），符合错题生命周期
   const retryInPlace = !correct;
 
@@ -803,7 +836,7 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
     retryInPlace,
     removedFromWrong,
     clearedNow,
-    wrongCount: ls.wrongIds.length,
+    wrongCount: wrongList.length,
   };
   saveState(state);
   return result;
@@ -812,7 +845,7 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
 /** 大检测题全部过完：只标记「作答完成」，错题本要单独清空 */
 export function markGrandQueueDone(state, course) {
   const ls = ensureLevelArrays(state.levelStates[state.levelId]);
-  const all = levelQuestions(course, state.levelId).map((q) => q.id);
+  const all = examQuestionIds(course, state.levelId);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) {
     ls.grandDone = true;
@@ -873,4 +906,53 @@ export function checkLevelClear(state, course, levelId = state.levelId) {
     total: all.length,
     wrongCount: ls.wrongIds.length,
   };
+}
+
+/* ---------------- 终极检测：三级所有题目随机混合 ---------------- */
+
+/** 进入终极检测：重新生成题序种子、清空终极错题库与历史作答，从头过一遍三级题目 */
+export function markFinalStarted(state, course) {
+  if (!state.final || typeof state.final !== 'object') state.final = { started: false, done: false, cleared: false, wrongIds: [] };
+  state.final.started = true;
+  state.final.done = false;
+  state.final.cleared = false;
+  state.final.wrongIds = [];
+  state.examSeed = newShuffleSeed();
+  const ids = new Set(examQuestionIds(course, null));
+  for (const qid of Object.keys(state.attempts)) {
+    if (ids.has(qid)) delete state.attempts[qid];
+  }
+  state.current = { mode: 'final', qid: null, index: 0, chapterIdx: 0 };
+  saveState(state);
+}
+
+/** 终极检测全部题目作答完成 */
+export function markFinalQueueDone(state, course) {
+  const all = examQuestionIds(course, null);
+  const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
+  state.final.done = allDone;
+  saveState(state);
+  return { allDone, done: state.final.done };
+}
+
+/** 终极检测错题库清空 → 课程通关 */
+export function finishFinalClear(state, course) {
+  if (!Array.isArray(state.final.wrongIds)) state.final.wrongIds = [];
+  if (state.final.wrongIds.length === 0 && state.final.done) state.final.cleared = true;
+  saveState(state);
+  return { cleared: state.final.cleared, wrongCount: state.final.wrongIds.length };
+}
+
+/** 只清空终极检测进度（保留前面三级的学习进度），可反复刷终极检测 */
+export function resetFinalOnly(state) {
+  if (!state.final || typeof state.final !== 'object') state.final = {};
+  state.final.started = false;
+  state.final.done = false;
+  state.final.cleared = false;
+  state.final.wrongIds = [];
+  state.examSeed = newShuffleSeed();
+  state.current = { mode: 'study', qid: null, index: 0, chapterIdx: 0 };
+  state.wrongExit = null;
+  saveState(state);
+  return state;
 }

@@ -79,14 +79,16 @@ check('2c 章节+综合都做完但错题库没清，不能进大检测', () => 
 });
 
 /* ============ 3. 错题库机制 ============ */
-check('3a study 答错第一次即进错题库 + 本章回顾', () => {
+check('3a study 答错第一次即进错题库；本章错题按所属章节从错题库推导', () => {
   const s = fresh('错题1');
   const q = firstQ();
   s.current.mode = 'study'; s.current.qid = q.id;
   engine.commitAnswer(s, course, q.id, 'text:X', evalWrong);
   const ls = s.levelStates.primary;
-  assert(ls.wrongIds.includes(q.id), '错第一次应进全书错题库');
-  assert(ls.chapterReviewIds.includes(q.id), '应进本章回顾');
+  assert(ls.wrongIds.includes(q.id), '错第一次应进错题库');
+  // 不再单独记 chapterReviewIds；本章错题由题目所属章节从错题库推导
+  s.current.mode = 'chapterReview';
+  assert(engine.getQueue(s, course, 'chapterReview').includes(q.id), '本章错题应能从错题库按内容推导出来');
 });
 
 check('3b 关键：study 做错后，即使在同一位置再做对，仍应留在错题库（移到回顾才清）', () => {

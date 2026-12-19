@@ -446,6 +446,14 @@ export function findQuestion(course, id) {
     const q = level.questions.find((x) => x.id === id);
     if (q) return q;
   }
+  // 讲解例题也作为可作答题目（大检测/终极检测要用），id 形如 <cardId>-example
+  if (typeof id === 'string' && id.endsWith('-example')) {
+    for (const level of course.levels) {
+      for (const card of level.cards) {
+        if (card.id + '-example' === id && hasCardExample(card)) return parseCardExample(card);
+      }
+    }
+  }
   return null;
 }
 

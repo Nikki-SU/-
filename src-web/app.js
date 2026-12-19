@@ -4,6 +4,7 @@
  */
 
 import { parseCourse, LEVELS, findQuestion, countBlanks } from './parser.js';
+import { shuffleWithSeed, newShuffleSeed } from './shuffle.js';
 import * as engine from './engine.js';
 import * as store from './fsstore.js';
 import { DEMO_MARKDOWN } from './demo-content.js';
@@ -61,7 +62,7 @@ function effectiveSettings() {
 }
 
 const ui = {
-  view: 'question', // question | example | card | cards | gate | levelcleared | granddone | wrongEmpty
+  view: 'question', // question | example | card | cards | gate | levelcleared | granddone | coursecleared | wrongEmpty
   sectionId: null,
   cardId: null,
   stage: 'chapters',
@@ -75,6 +76,7 @@ const ui = {
   noKeyNotice: false,
   answerDraft: '',
   selected: [],
+  optionSeed: 1,          // 选项乱序种子：每进入一道题/每次重做都重新生成，顺序不固定
   multiTimer: null,
   advanceTimer: null,
   judging: false,
@@ -458,9 +460,11 @@ function renderWelcome() {
 /** 顶栏阶段上下文：告诉用户"现在在学什么"，解决纯图形流程条看不懂的问题 */
 function topbarStageLabel() {
   if (ui.view === 'gate') return '阶段通关';
+  if (ui.view === 'coursecleared') return '课程通关';
   if (ui.view === 'levelcleared' || ui.view === 'granddone') return '关卡完成';
   if (ui.entry === 'wrong') return '错题库';
   if (ui.entry === 'grand') return '大检测';
+  if (ui.entry === 'final') return '终极检测';
   if (ui.reviewMode) return '章节回顾';
   if (ui.view === 'card' || ui.view === 'cards') return '学知识点';
   if (ui.view === 'example') return '讲解例题';
@@ -573,6 +577,7 @@ function renderFlowbar() {
 }
 
 function renderMain(lv, q) {
+  if (ui.view === 'coursecleared') return renderCourseCleared(lv);
   if (ui.view === 'levelcleared') return renderLevelCleared(lv);
   if (ui.view === 'granddone') return renderGrandDone(lv);
   if (ui.view === 'wrongEmpty') return renderWrongEmpty();
@@ -667,7 +672,10 @@ function renderQuestionView(lv, q) {
     return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级没有可作答的题目</h2><p>请返回学习流程，或切换其它课程。</p></div>`;
   }
   const attempt = state.attempts[q.id];
-  const readOnly = !!attempt && attempt.lastCorrect === true && ui.entry !== 'wrong';
+  // 错题库/大检测等重做场景永远可作答：即时改对过的题仍留在错题库，
+  // 章末重做时必须能重新选，不能因为 lastCorrect 变成只读答案。
+  const rework = ['wrong', 'grandWrong', 'chapterReview', 'grand', 'final', 'finalWrong'].includes(state.current.mode);
+  const readOnly = !!attempt && attempt.lastCorrect === true && !rework;
   return `
     <div class="study-view question-view">
       <div class="q-content">${rich(q.content)}</div>
@@ -676,18 +684,19 @@ function renderQuestionView(lv, q) {
   `;
 }
 
-/** 按题 ID 稳定打乱选项：同一题顺序固定，但与原始 ABCD 不同，防止记位置 */
+/**
+ * 打乱选项顺序：种子来自 ui.optionSeed（每次进入题目/重做时重新生成），
+ * 同一题每次顺序都可能不同，防止记住位置。判分按选项内容比对，与顺序无关。
+ * 一次作答期间种子保持不变，保证「看到的顺序」与「提交时映射回文字的顺序」一致。
+ */
 function shuffledOptions(q) {
-  const key = q.id || String(q.number);
-  let seed = 0;
-  for (let i = 0; i < key.length; i++) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
-  const arr = [...q.options];
-  for (let i = arr.length - 1; i > 0; i--) {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    const j = seed % (i + 1);
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr.map((o, i) => ({ ...o, displayLabel: String.fromCharCode(65 + i) }));
+  return shuffleWithSeed(q.options, ui.optionSeed)
+    .map((o, i) => ({ ...o, displayLabel: String.fromCharCode(65 + i) }));
+}
+
+/** 生成新的选项乱序种子：进入题目、原地重做、重做错题时调用 */
+function rerollOptions() {
+  ui.optionSeed = newShuffleSeed();
 }
 
 /** 正确项的「内容」集合（按原文 label 找出正确选项的文字） */
@@ -902,6 +911,24 @@ function renderLevelCleared(lv) {
   `;
 }
 
+function renderCourseCleared(lv) {
+  return `
+    <div class="center-view">
+      ${confetti()}
+      <div class="big-card">
+        <div class="big-icon ok">✓</div>
+        <h2>课程通关</h2>
+        <p>三级学习与终极检测全部完成。接下来你可以：</p>
+        <div class="clear-actions">
+          <button class="btn primary lg" data-act="keep-data">保留数据</button>
+          <button class="btn lg" data-act="reset-final-only">只重刷终极检测</button>
+          <button class="btn ghost lg" data-act="reset-all">清空进度重做</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderGrandDone(lv) {
   const check = engine.checkLevelClear(state, course, lv.id);
   return `
@@ -1054,6 +1081,7 @@ function goToQuestion(id) {
   ui.answerDraft = '';
   ui.selected = [];
   ui.judging = false;
+  rerollOptions(); // 每进入一道题重新打乱选项，顺序不固定
   ui.view = 'question';
   const q = id ? findQuestion(course, id) : null;
   if (q && q.cardId) ui.cardId = q.cardId;
@@ -1092,9 +1120,11 @@ function showSub(sub, stageId) {
     ui.cardId = sub.cardId;
     ui.view = 'example';
     state.current.qid = sub.qid;
+    rerollOptions();
   } else {
     ui.view = 'question';
     state.current.qid = sub.qid;
+    rerollOptions();
   }
   engine.saveState(state);
   render();
@@ -1184,13 +1214,14 @@ function finishCardLearn(card) {
 }
 
 function enterChapterReviewOrComplete(chIdx) {
-  const qids = engine.getQueue(state, course, 'chapterReview');
-  if (qids.length) {
-    // 本章还有错题：直接进回顾，不再停在需要手点的 gate。
-    // 用户抱怨"做完一个单元没法自动进下一个"，根因就是卡在这个手点关口。
-    engine.switchMode(state, 'chapterReview');
-    ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
-    goToQuestion(qids[0]);
+  // 章末不另安排原题重做：直接进错题库清错，清完再进下一章。
+  // 本章错题和全书错题都在错题库里，按题目内容区分，不再有单独的"本章回顾"环节。
+  const ls = state.levelStates[state.levelId];
+  if ((ls?.wrongIds || []).length) {
+    engine.switchMode(state, 'wrong');
+    ui.entry = 'wrong';
+    ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
+    goToQuestion(ls.wrongIds[0]);
     return;
   }
   completeChapterAndAdvance(chIdx);
@@ -1211,6 +1242,7 @@ function completeChapterAndAdvance(chIdx) {
     const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
     if (card) { showCard(card); return; }
     state.current.qid = engine.chapterQuestions(course, state.levelId, nextIdx)[0]?.id || null;
+    rerollOptions();
     ui.view = 'question'; render(); return;
   }
   // 所有章节走完，直接进入综合题，不停手点关口
@@ -1260,19 +1292,69 @@ function enterGrand() {
   goToQuestion(qids[0]);
 }
 
-/** 大检测作答完成 → 直接进入大检测错题本 */
+/** 大检测作答完成 → 统一进错题库清错，清完进下一级（大检测=超级章末检测） */
 function finishGrand() {
   engine.markGrandQueueDone(state, course);
   const ls = state.levelStates[state.levelId];
   if (ls.wrongIds.length) {
-    engine.switchMode(state, 'grandWrong');
-    ui.stage = 'grandWrong'; ui.gate = null; ui.feedback = null;
+    state.wrongExit = 'grand';
+    engine.switchMode(state, 'wrong');
+    ui.entry = 'wrong';
+    ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
     goToQuestion(ls.wrongIds[0]);
     return;
   }
+  // 大检测全对、没有错题：直接收尾
+  onGrandWrongCleared();
+}
+
+/** 大检测的错题库清空后：本级通关 → 进入下一级；已是最后一级 → 进终极检测 */
+function onGrandWrongCleared() {
   engine.finishGrandWrongClear(state, course);
-  ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
-  ui.feedback = null; render();
+  const idx = course.levels.findIndex((l) => l.id === state.levelId);
+  const next = course.levels[idx + 1];
+  if (next) {
+    engine.switchLevel(state, course, next.id);
+    ui.entry = 'chapters';
+    ui.stage = 'chapters';
+    showToast(`${next.name}已解锁`);
+    resumeFlow();
+    return;
+  }
+  // 最后一级完成 → 进终极检测
+  enterFinal();
+}
+
+/** 进入终极检测：三级所有题目随机混合；首次进入清空旧作答，刷新续做不清 */
+function enterFinal() {
+  if (!state.final || !state.final.started) engine.markFinalStarted(state, course);
+  engine.switchMode(state, 'final');
+  ui.entry = 'final'; ui.stage = 'final'; ui.gate = null; ui.feedback = null;
+  ui.reviewMode = false; ui.reviewChapterIdx = null;
+  const qids = engine.getQueue(state, course, 'final');
+  if (!qids.length) { finishFinal(); return; }
+  goToQuestion(qids[0]);
+}
+
+/** 终极检测作答完成 → 统一进终极错题库清错，清完课程通关 */
+function finishFinal() {
+  engine.markFinalQueueDone(state, course);
+  if ((state.final.wrongIds || []).length) {
+    state.wrongExit = 'final';
+    engine.switchMode(state, 'finalWrong');
+    ui.entry = 'final'; ui.stage = 'finalWrong'; ui.gate = null; ui.feedback = null;
+    goToQuestion(state.final.wrongIds[0]);
+    return;
+  }
+  onFinalWrongCleared();
+}
+
+/** 终极检测错题库清空 → 课程通关 */
+function onFinalWrongCleared() {
+  engine.finishFinalClear(state, course);
+  ui.view = 'coursecleared';
+  ui.feedback = null;
+  render();
 }
 
 function exitReview() {
@@ -1284,10 +1366,13 @@ function exitReview() {
 function resumeFlow() {
   const lv = course.levels.find((l) => l.id === state.levelId);
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.feedback = null;
-  if (engine.getQueue(state, course, 'chapterReview').length) {
-    engine.switchMode(state, 'chapterReview');
-    ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
-    goToQuestion(engine.getQueue(state, course, 'chapterReview')[0]);
+  // 章末已学完但未完成、且错题库有题：接续清错（清完进下一章），刷新也能续上。
+  // 不再有单独的 chapterReview 模式；本章错题按内容从错题库推导。
+  const resumeChIdx = engine.currentChapterIndex(state, course, lv.id);
+  if (engine.chapterStudyComplete(state, course, lv.id, resumeChIdx) &&
+      !engine.isChapterDone(state, course, lv.id, resumeChIdx) &&
+      (state.levelStates[lv.id]?.wrongIds || []).length) {
+    enterChapterReviewOrComplete(resumeChIdx);
     return;
   }
   const chs = engine.chapterSections(course, lv.id);
@@ -1301,6 +1386,7 @@ function resumeFlow() {
     const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
     if (card) { showCard(card); return; }
     state.current.qid = engine.chapterQuestions(course, lv.id, chIdx)[0]?.id || null;
+    rerollOptions();
     ui.view = 'question'; render(); return;
   }
   if (!engine.isComprehensiveDone(state, course, lv.id)) { enterComprehensive(); return; }
@@ -1308,11 +1394,14 @@ function resumeFlow() {
   if (ls.wrongIds.length) { enterWrongBank(); return; }
   if (!ls.grandDone) { enterGrand(); return; }
   if (!ls.grandWrongCleared) {
-    engine.switchMode(state, 'grandWrong');
-    ui.stage = 'grandWrong'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course);
-    if (qids.length) { goToQuestion(qids[0]); return; }
-    engine.finishGrandWrongClear(state, course);
+    // 大检测作答完成但错题库还没清：统一进错题库，清完进下一级/终极检测
+    if (ls.wrongIds.length) {
+      state.wrongExit = 'grand';
+      engine.switchMode(state, 'wrong');
+      ui.entry = 'wrong'; ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
+      goToQuestion(ls.wrongIds[0]); return;
+    }
+    onGrandWrongCleared(); return;
   }
   ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone'; render();
 }
@@ -1368,12 +1457,9 @@ function goNext() {
     return;
   }
   if (mode === 'chapterReview') {
+    // 兼容旧存档里残留的 chapterReview 模式：统一转到错题库清错，不再单独处理。
     const chIdx = engine.currentChapterIndex(state, course, state.levelId);
-    if (engine.chapterReviewCleared(state, course, state.levelId, chIdx)) completeChapterAndAdvance(chIdx);
-    else {
-      const again = engine.getQueue(state, course, 'chapterReview');
-      if (again.length) goToQuestion(again[0]); else completeChapterAndAdvance(chIdx);
-    }
+    enterChapterReviewOrComplete(chIdx);
     return;
   }
   if (mode === 'comprehensive') {
@@ -1382,17 +1468,35 @@ function goNext() {
     return;
   }
   if (mode === 'grand') {
-    finishGrand();      // 大检测做完自动进大检测错题本
+    finishGrand();      // 大检测做完统一进错题库清错
     return;
   }
   if (mode === 'grandWrong') {
-    // 大检测错题本清空后（此处队列已为空）才结束；上面 next 存在时已继续清下一题
-    engine.finishGrandWrongClear(state, course);
-    ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
-    ui.feedback = null; render(); return;
+    // 兼容旧存档：大检测错题本清空后进下一级或终极检测
+    onGrandWrongCleared(); return;
+  }
+  if (mode === 'final') {
+    finishFinal();      // 终极检测做完统一进终极错题库
+    return;
+  }
+  if (mode === 'finalWrong') {
+    // 终极错题库清空 → 课程通关
+    onFinalWrongCleared(); return;
   }
   if (mode === 'wrong') {
-    // 全书错题库清空，直接进入大检测（所有题重做）
+    // 错题库清空后的去向，取决于进入错题库前记下的意图（持久化，刷新不丢）。
+    const exit = state.wrongExit;
+    state.wrongExit = null;
+    if (exit === 'final') { onFinalWrongCleared(); return; }
+    if (exit === 'grand') { onGrandWrongCleared(); return; }
+    // 章末清错：当前章已学完但还没标记完成 → 完成它并进下一章（内容推导）
+    const chIdx = engine.currentChapterIndex(state, course, state.levelId);
+    if (engine.chapterStudyComplete(state, course, state.levelId, chIdx) &&
+        !engine.isChapterDone(state, course, state.levelId, chIdx)) {
+      ui.entry = 'chapters';
+      completeChapterAndAdvance(chIdx);
+      return;
+    }
     enterGrand();
     return;
   }
@@ -1713,6 +1817,7 @@ root.addEventListener('click', (e) => {
       ui.sectionId = sec ? sec.id : null;
       ui.view = 'question';
       state.current.qid = lv.questions[0]?.id || null;
+      rerollOptions();
     }
     render();
     return;
@@ -1780,6 +1885,7 @@ root.addEventListener('click', (e) => {
         syncActive(null, card.id);
       } else {
         state.current.qid = engine.chapterQuestions(course, lv.id, idx)[0]?.id || null;
+        rerollOptions();
         ui.view = 'question';
         syncActive(state.current.qid, null);
       }
@@ -1808,6 +1914,7 @@ root.addEventListener('click', (e) => {
     ui.cardStep = 'example';
     ui.view = 'example';
     ui.feedback = null; ui.selected = []; ui.answerDraft = '';
+    rerollOptions(); // 进入例题重新打乱选项
     syncActive(ex.id, card.id);
     render();
     return;
@@ -1818,13 +1925,8 @@ root.addEventListener('click', (e) => {
     if (!engine.chapterStudyComplete(state, course, state.levelId, chIdx)) {
       showToast('先把本章卡片、例题、习题、章后习题做完', 'warn'); resumeFlow(); return;
     }
-    engine.switchMode(state, 'chapterReview');
-    ui.stage = 'chapters'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course, 'chapterReview');
-    if (!qids.length) {
-      completeChapterAndAdvance(engine.currentChapterIndex(state, course, state.levelId)); return;
-    }
-    goToQuestion(qids[0]);
+    // 章末统一进错题库清错，清完进下一章；不再单独的"本章回顾"关卡
+    enterChapterReviewOrComplete(chIdx);
     return;
   }
 
@@ -1842,16 +1944,15 @@ root.addEventListener('click', (e) => {
 
   if (act === 'gate-grand-wrong') {
     if (!state.levelStates[state.levelId].grandDone) { showToast('先完成大检测作答', 'warn'); resumeFlow(); return; }
-    engine.switchMode(state, 'grandWrong');
-    ui.stage = 'grandWrong'; ui.gate = null; ui.feedback = null;
-    const qids = engine.getQueue(state, course);
-    if (!qids.length) {
-      engine.finishGrandWrongClear(state, course);
-      ui.view = engine.checkLevelClear(state, course).cleared ? 'levelcleared' : 'granddone';
-      render(); return;
+    // 统一进错题库清错，清完进下一级/终极检测
+    const ls = state.levelStates[state.levelId];
+    if (ls.wrongIds.length) {
+      state.wrongExit = 'grand';
+      engine.switchMode(state, 'wrong');
+      ui.entry = 'wrong'; ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
+      goToQuestion(ls.wrongIds[0]); return;
     }
-    goToQuestion(qids[0]);
-    return;
+    onGrandWrongCleared(); return;
   }
 
   if (act === 'card-done') {
@@ -1869,6 +1970,7 @@ root.addEventListener('click', (e) => {
     const lv = course.levels.find((l) => l.id === state.levelId);
     const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
     state.current.qid = firstQ ? firstQ.id : null;
+    rerollOptions();
     ui.view = 'question';
     ui.feedback = null;
     render();
@@ -1886,11 +1988,12 @@ root.addEventListener('click', (e) => {
     }
     const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
     state.current.qid = firstQ ? firstQ.id : null;
+    rerollOptions();
     ui.view = 'question';
     ui.feedback = null;
     render();
     return;
-  }
+}
 
   if (act === 'jump-q') { goToQuestion(el.dataset.qid); return; }
   if (act === 'next-after-explain') { goNext(); return; }
@@ -1898,11 +2001,28 @@ root.addEventListener('click', (e) => {
     ui.feedback = null;
     ui.answerDraft = '';
     ui.selected = [];
+    rerollOptions(); // 原地重做也重新打乱选项，防止记住上一次的位置
     render();
     return;
   }
   if (act === 'show-level-cleared') { ui.view = 'levelcleared'; render(); return; }
   if (act === 'reset-progress') { resetProgress(); return; }
+  if (act === 'keep-data') {
+    // 保留数据：回到学习流程，可回看各级与终极检测
+    ui.entry = 'chapters';
+    resumeFlow();
+    showToast('数据已保留，可随时回看');
+    return;
+  }
+  if (act === 'reset-final-only') {
+    // 只清空终极检测进度：前面三级学习全保留，重新随机刷终极检测
+    engine.resetFinalOnly(state);
+    ui.entry = 'final'; ui.feedback = null;
+    enterFinal();
+    showToast('终极检测进度已清空，可重新随机刷');
+    return;
+  }
+  if (act === 'reset-all') { resetProgress(); return; }
 
   if (act === 'pick') {
     if (ui.feedback) return;

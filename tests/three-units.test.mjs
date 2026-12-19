@@ -82,19 +82,21 @@ function clearLevelFully(state, levelId, correctEval = evalCorrect) {
     engine.commitAnswer(state, course, q.id, 'text:' + q.answer, correctEval);
   }
   engine.markComprehensiveDone(state);
-  // 大检测：所有题重做
-  // 进入大检测前：本题所有题都应已作答（留下旧进度）
-  const beforeGrandDone = lv.questions.filter((q) => state.attempts[q.id]).length;
-  assert.equal(beforeGrandDone, lv.questions.length, lv.id + ' 大检测前应已做完所有题');
+  // 大检测：本级所有例题+习题重做（不带卡片，与首次对错无关）
+  const examIds = engine.examQuestionIds(course, lv.id);
+  // 进入大检测前：本级所有检测题（含例题）都应已作答（例题在第一遍学习时已做）
+  const beforeGrandDone = examIds.filter((id) => state.attempts[id]).length;
+  assert.equal(beforeGrandDone, examIds.length, lv.id + ' 大检测前应已做完所有检测题(含例题)');
   engine.markGrandStarted(state, course);
-  // 大检测开始后：旧作答记录必须清空，所有题重新变成未做
-  const afterGrandClear = lv.questions.filter((q) => state.attempts[q.id]).length;
+  // 大检测开始后：旧作答记录必须清空，所有检测题重新变成未做
+  const afterGrandClear = examIds.filter((id) => state.attempts[id]).length;
   assert.equal(afterGrandClear, 0, lv.id + ' 大检测开始应清空旧作答进度');
   assert.equal(state.levelStates[lv.id].grandStarted, true, lv.id + ' 大检测开始应置 grandStarted');
   // 刷新续做：再次 markGrandStarted 不应在有进度时被调用（grandStarted 已置位即为续做依据）
-  for (const q of lv.questions) {
-    state.current.qid = q.id;
-    engine.commitAnswer(state, course, q.id, 'text:' + q.answer, correctEval);
+  state.current.mode = 'grand';
+  for (const id of examIds) {
+    state.current.qid = id;
+    engine.commitAnswer(state, course, id, 'text:正确项', correctEval);
   }
   engine.markGrandQueueDone(state, course);
   engine.finishGrandWrongClear(state, course);
@@ -145,19 +147,20 @@ check('study 答错进错题库 + 本章回顾队列', () => {
   state2.current.qid = q.id;
   engine.commitAnswer(state2, course, q.id, 'text:错误项甲', evalWrong);
   const ls = state2.levelStates.primary;
-  assert(ls.wrongIds.includes(q.id), '应进全书错题库');
-  assert(ls.chapterReviewIds.includes(q.id), '应进本章回顾');
+  assert(ls.wrongIds.includes(q.id), '应进错题库');
+  state2.current.mode = 'chapterReview';
+  assert(engine.getQueue(state2, course, 'chapterReview').includes(q.id), '本章错题应能从错题库按内容推导');
 });
 
-check('chapterReview 做对后从两个错题队列移除', () => {
+check('chapterReview 做对后从错题库移除', () => {
   const q = findQuestion(course, course.levels[0].cards[0].questionIds[0]);
   state2.current.mode = 'chapterReview';
   state2.current.qid = q.id;
   const r = engine.commitAnswer(state2, course, q.id, 'text:正确项1', evalCorrect);
   const ls = state2.levelStates.primary;
-  assert(!ls.chapterReviewIds.includes(q.id), '应从本章回顾移除');
-  assert.equal(r.removedFromWrong, true, '应从全书错题库移除');
-  assert.deepEqual(ls.wrongIds, [], '全书错题库应清空');
+  assert(!ls.wrongIds.includes(q.id), '应从错题库移除');
+  assert.equal(r.removedFromWrong, true, 'removedFromWrong 应为 true');
+  assert.deepEqual(ls.wrongIds, [], '错题库应清空');
 });
 
 /* ---------------- 测试 3：存档往返不丢字段（刷新持久化） ---------------- */

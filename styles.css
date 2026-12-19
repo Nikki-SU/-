@@ -1,23 +1,26 @@
 /* ============================================================
    学习系统 · 视觉设计
    图形导航：左栏内滚 + 纯图形流程条 + 单块内容区
-   字体：全站一套 Claude 典雅配对 —— AnthropicSerif（英文）+ 思源宋体 NotoSerifSC（中文），
-         子集字体本地内嵌，全站统一字重 500，无合成加粗
+   字体：全站一套开源字体配对 —— Crimson Pro（英文）+ 霞鹜新致宋 LXGW Neo ZhiSong（中文，霞鹜文楷同系列的宋体），
+         字体本地内嵌（woff2 + ttf），无合成加粗
    ============================================================ */
 
-/* 全站只用一套字体：英文 AnthropicSerif + 中文思源宋体（NotoSerifSC）。
-   font-weight 声明为 400 700 区间：告诉浏览器这个字形覆盖整个常用字重区间，
-   任何 500/600 请求都直接用它，不再做 synthetic bold（这正是"神奇粗细差异"的来源）。 */
+/* 开源字体，本地内嵌，保证任何课程/导入内容都不回退系统字体：
+   - Crimson Pro（SIL OFL 1.1）：拉丁/数字，可变字重 200—900，正文取 500（中粗）
+   - LXGW Neo ZhiSong 霞鹜新致宋（SIL OFL 1.1）：中文宋体，覆盖 GB2312 及课程全部字符
+   font-weight 声明为覆盖区间，避免浏览器对同一字体做 synthetic bold 造成粗细不一。 */
 @font-face {
-  font-family: 'AnthropicSerif';
-  src: url('fonts/AnthropicSerif.ttf') format('truetype');
-  font-weight: 400 700;
+  font-family: 'Crimson Pro';
+  src: url('fonts/CrimsonPro.woff2?v=4') format('woff2'),
+       url('fonts/CrimsonPro.ttf?v=4') format('truetype');
+  font-weight: 200 900;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
-  font-family: 'NotoSerifSC';
-  src: url('fonts/NotoSerifSC.woff2?v=3') format('woff2'),
-       url('fonts/NotoSerifSC.ttf?v=3') format('truetype');
+  font-family: 'LXGW Neo ZhiSong';
+  src: url('fonts/LXGWNeoZhiSong.woff2?v=4') format('woff2'),
+       url('fonts/LXGWNeoZhiSong.ttf?v=4') format('truetype');
   font-weight: 400 700;
   font-display: swap;
 }
@@ -70,16 +73,16 @@
   /* 字号阶梯：对齐 Claude 的紧凑排印（正文 13px，靠字号而非行高撑节奏） */
   --fs-1: 11px;   /* 辅助标签 */
   --fs-2: 12px;   /* 次级说明 */
-  --fs-3: 13px;   /* 正文基准 — Claude 的主力字号 */
-  --fs-4: 15px;   /* 小标题 */
-  --fs-5: 22px;   /* 大标题 */
+  --fs-3: 14px;   /* 正文基准（较原 13px 放大一档） */
+  --fs-4: 16px;   /* 小标题 */
+  --fs-5: 23px;   /* 大标题 */
 
-  /* 行高：Claude 用紧凑倍数，正文约 1.5，标题 1.25 */
-  --lh-body: 1.5;
+  /* 行高：正文约 1.55，标题 1.25 */
+  --lh-body: 1.55;
   --lh-tight: 1.25;
 
-  /* 全站一套字体：Anthropic Serif（英文）+ 思源宋体（中文），不区分正文/界面 */
-  --font: 'AnthropicSerif', 'NotoSerifSC', 'Songti SC', 'Source Han Serif SC', serif;
+  /* 全站一套开源字体：Crimson Pro（英文）+ 霞鹜新致宋（中文），不区分正文/界面 */
+  --font: 'Crimson Pro', 'LXGW Neo ZhiSong', 'Songti SC', 'Source Han Serif SC', serif;
 
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
@@ -96,10 +99,9 @@ html, body {
   color: var(--ink);
   font-family: var(--font);
   font-weight: 500;
-  /* 两个字体都是静态字形（中文 DSH-Prose 500 / 英文 AnthropicSerif 400），
-     @font-face 已声明 400 700 区间，改 font-weight 数字不会变粗。
-     用极细描边做等效轻微加粗：中英文一致、可控，想更粗调大这个值即可。 */
-  -webkit-text-stroke: 0.18px currentColor;
+  /* Crimson Pro 为可变字重，500 即中粗；中文霞鹜新致宋为 400 静态字形，
+     用极细描边做等效加粗，让中英文视觉粗细接近（想更粗调大这个值即可）。 */
+  -webkit-text-stroke: 0.28px currentColor;
   -webkit-font-smoothing: antialiased;
 }
 

@@ -1,14 +1,17 @@
 """
-生成软件内嵌中文字体（宽字符集版）。
+生成软件内嵌的开源中英文字体（本地 woff2 + ttf）。
 
-背景：界面正文使用内嵌字体；如果字体只包含当前页面/示例用到的字，
-用户导入的新课程或换一篇内容时，缺字会回退到系统宋体，出现"有的粗有的细"。
+中文字体：霞鹜新致宋 LXGW Neo ZhiSong Plus（SIL OFL 1.1，霞鹜文楷同系列的宋体）
+  下载：https://github.com/lxgw/LxgwNeoZhiSong/releases/latest/download/LXGWNeoZhiSongPlus.ttf
+英文字体：Crimson Pro 可变字重（SIL OFL 1.1）
+  下载：https://github.com/google/fonts/raw/main/ofl/crimsonpro/CrimsonPro%5Bwght%5D.ttf
 
-做法：从 DSH-Prose（Anthropic 英文 + 思源宋体中文，500 字重）切出：
-  - GB2312 全部汉字与符号（覆盖现代中文常用字）
-  - src-web/*.js 与 courses/*.md 中的全部字符
-  - ASCII 字母数字与常用标点
-输出 fonts/NotoSerifSC.ttf 与 fonts/NotoSerifSC.woff2（页面优先加载 woff2）。
+做法：
+- 中文按 GB2312 全部汉字/符号 + src-web/*.js + courses/*.md + index.html 的字符切子集，
+  覆盖所有常用中文，导入其它课程时也不会回退系统字体。
+- 英文保留 Crimson Pro 可变字体全部字形（体积很小）。
+- 源字体不提交仓库；重建时用环境变量 LXGW_SRC / CRIMSON_SRC 指向下载的 TTF，
+  或放到 fonts/src/ 下。
 
 用法： python scripts/make_font_subset.py
 """
@@ -17,9 +20,12 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = r"E:/DSH/home/dsh-claude-style/fonts/DSH-Prose.ttf"
-OUT_TTF = os.path.join(ROOT, "fonts", "NotoSerifSC.ttf")
-OUT_WOFF2 = os.path.join(ROOT, "fonts", "NotoSerifSC.woff2")
+FONT_DIR = os.path.join(ROOT, "fonts")
+SRC_CJK = os.environ.get("LXGW_SRC", os.path.join(FONT_DIR, "src", "LXGWNeoZhiSongPlus.ttf"))
+SRC_LAT = os.environ.get("CRIMSON_SRC", os.path.join(FONT_DIR, "src", "CrimsonPro[wght].ttf"))
+
+OUT_CJK = os.path.join(FONT_DIR, "LXGWNeoZhiSong")
+OUT_LAT = os.path.join(FONT_DIR, "CrimsonPro")
 
 chars = set()
 
@@ -36,38 +42,44 @@ web_dir = os.path.join(ROOT, "src-web")
 for name in sorted(os.listdir(web_dir)):
     if name.endswith(".js"):
         chars.update(open(os.path.join(web_dir, name), encoding="utf-8").read())
-for rel in ["index.html"]:
-    p = os.path.join(ROOT, rel)
-    if os.path.exists(p):
-        chars.update(open(p, encoding="utf-8").read())
 courses_dir = os.path.join(ROOT, "courses")
 if os.path.isdir(courses_dir):
     for name in sorted(os.listdir(courses_dir)):
         if name.endswith(".md"):
             chars.update(open(os.path.join(courses_dir, name), encoding="utf-8").read())
+for rel in ["index.html"]:
+    p = os.path.join(ROOT, rel)
+    if os.path.exists(p):
+        chars.update(open(p, encoding="utf-8").read())
 
 # 基础拉丁、数字、标点
 chars.update("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ \t")
 chars.update("，。、；：？！（）【】《》—…·「」『』￥％＋－／＝〈〉“”‘’（）×")
 
-os.makedirs(os.path.dirname(OUT_TTF), exist_ok=True)
+os.makedirs(FONT_DIR, exist_ok=True)
 options = subset.Options()
 options.set(layout_features=["*"], name_IDs=["*"], name_languages=["*"])
 options.notdef_outline = True
 options.recalc_bounds = True
 options.drop_tables += ["DSIG"]
 
-font = subset.load_font(SRC, options)
+# 中文
+font = subset.load_font(SRC_CJK, options)
 subsetter = subset.Subsetter(options=options)
 subsetter.populate(unicodes=[ord(c) for c in chars if 32 <= ord(c) < 0x110000])
 subsetter.subset(font)
-subset.save_font(font, OUT_TTF, options)
-
-tt = TTFont(OUT_TTF)
+subset.save_font(font, OUT_CJK + ".ttf", options)
+tt = TTFont(OUT_CJK + ".ttf")
 tt.flavor = "woff2"
-tt.save(OUT_WOFF2)
+tt.save(OUT_CJK + ".woff2")
 
-print("输出:", OUT_TTF)
-print("输出:", OUT_WOFF2)
-print("子集字符数:", len(chars))
-print("TTF: %.1f KB / WOFF2: %.1f KB" % (os.path.getsize(OUT_TTF) / 1024, os.path.getsize(OUT_WOFF2) / 1024))
+# 英文（Crimson Pro 可变字体，体积小，直接全量转 woff2）
+lat = TTFont(SRC_LAT)
+lat.flavor = "woff2"
+lat.save(OUT_LAT + ".woff2")
+lat2 = TTFont(SRC_LAT)
+lat2.save(OUT_LAT + ".ttf")
+
+print("中文子集字符数:", len(chars))
+for p in [OUT_CJK + ".ttf", OUT_CJK + ".woff2", OUT_LAT + ".ttf", OUT_LAT + ".woff2"]:
+    print("输出:", p, "%.1f KB" % (os.path.getsize(p) / 1024))

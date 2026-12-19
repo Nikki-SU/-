@@ -84,6 +84,7 @@ const ui = {
   importOpen: false,
   coursesOpen: false,
   celebrate: false,
+  intro: null,            // 过场页：{ kind, title, subtitle, cta }，进入大检测/终极检测/下一集时短暂展示
   toast: null,
   chapterExpanded: false, // 章节列表两态：折叠只显示当前章，展开显示全部
   activeStageId: null,    // 流程条当前展开在 30%~70% 区的大节点
@@ -392,6 +393,7 @@ function render() {
     ${ui.importOpen ? renderImport() : ''}
     ${ui.coursesOpen ? renderCourses() : ''}
     ${ui.celebrate ? renderCelebration() : ''}
+    ${ui.intro ? renderIntro() : ''}
     ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
   `;
   const ta = document.getElementById('answer-input');
@@ -496,8 +498,12 @@ function renderSidebar(lv, pct, done, total) {
   const chapters = engine.chapterSections(course, lv.id);
   const curIdx = engine.currentChapterIndex(state, course, lv.id);
   const wrongCount = ls.wrongIds.length;
-  const entryBtn = (key, label, badge) => `
-    <button class="side-entry ${ui.entry === key ? 'active' : ''}" data-act="entry" data-entry="${key}">
+  const grandReady = engine.canEnterGrand(state, course, lv.id);
+  const finalReady = engine.canEnterFinal(state, course);
+  const entryBtn = (key, label, badge, sub = false, disabled = false) => `
+    <button class="side-entry ${sub ? 'sub' : ''} ${ui.entry === key ? 'active' : ''} ${disabled ? 'is-disabled' : ''}"
+      data-act="entry" data-entry="${key}" ${disabled ? 'disabled aria-disabled="true"' : ''}
+      ${disabled ? 'title="完成前面阶段后解锁"' : ''}>
       <span>${label}</span>${badge ? `<span class="badge">${badge}</span>` : ''}
     </button>`;
   return `
@@ -510,7 +516,8 @@ function renderSidebar(lv, pct, done, total) {
         </div>
         <nav class="side-entries">
           ${entryBtn('chapters', '学习阶段')}
-          ${entryBtn('grand', '大检测阶段')}
+          ${entryBtn('grand', '大检测阶段', '', false, !grandReady)}
+          ${entryBtn('final', '终极检测', '', true, !finalReady)}
           ${entryBtn('wrong', '错题库', wrongCount || '')}
         </nav>
       </div>
@@ -1048,6 +1055,43 @@ function renderCelebration() {
   return `${confetti()}<div class="toast celebrate">错题库已清空</div>`;
 }
 
+/** 过场页：进入大检测/终极检测/下一集时短暂展示，让用户知道阶段切换 */
+function renderIntro() {
+  const i = ui.intro;
+  const icon = i.kind === 'final' ? '★' : (i.kind === 'level' ? '◈' : '✓');
+  return `
+    <div class="intro-overlay" data-act="intro-skip">
+      ${confetti()}
+      <div class="big-card intro-card">
+        <div class="big-icon ok">${icon}</div>
+        <div class="intro-kicker">${escapeHtml(i.kicker || '')}</div>
+        <h2>${escapeHtml(i.title)}</h2>
+        <p>${escapeHtml(i.subtitle)}</p>
+        <div class="intro-hint">点击任意处继续</div>
+      </div>
+    </div>`;
+}
+
+/**
+ * 展示过场页，ms 毫秒后执行 done 并关闭；用户点击可提前跳过。
+ * 用 introSeq 防止连点/重复触发导致 done 执行多次。
+ */
+let introSeq = 0;
+function showIntro(kind, kicker, title, subtitle, ms, done) {
+  const seq = ++introSeq;
+  ui.intro = { kind, kicker, title, subtitle };
+  render();
+  const finish = () => {
+    if (seq !== introSeq || !ui.intro) return;
+    introSeq++; // 失效本次定时器，避免重复
+    ui.intro = null;
+    render();
+    if (done) done();
+  };
+  ui.intro.finish = finish;
+  setTimeout(finish, ms);
+}
+
 /* ---------------- 交互 ---------------- */
 
 function currentQuestion() {
@@ -1161,6 +1205,7 @@ function nudgeContent(delta) {
 /** 独立进入错题库清错，随时可进 */
 function openWrongBank() {
   engine.switchMode(state, 'wrong');
+  ui.entry = 'wrong';
   ui.stage = 'clearWrong';
   ui.feedback = null;
   ui.reviewMode = false;
@@ -1253,6 +1298,7 @@ function completeChapterAndAdvance(chIdx) {
 function enterComprehensive() {
   const lv = course.levels.find((l) => l.id === state.levelId);
   engine.switchMode(state, 'comprehensive');
+  ui.entry = 'chapters';      // 综合题属于学习阶段
   ui.stage = 'comprehensive'; ui.gate = null; ui.feedback = null;
   const qids = engine.consolidationQuestions(course, lv.id);
   if (!qids.length) { enterWrongBank(); return; }
@@ -1264,6 +1310,7 @@ function enterWrongBank() {
   const ls = state.levelStates[state.levelId];
   if (ls.wrongIds.length) {
     engine.switchMode(state, 'wrong');
+    ui.entry = 'wrong';       // 左侧高亮错题库
     ui.stage = 'clearWrong'; ui.gate = null; ui.feedback = null;
     goToQuestion(ls.wrongIds[0]);
     return;
@@ -1276,6 +1323,7 @@ function enterWrongBank() {
  * 若已有大检测进度（刷新恢复），则续做，不重复清空。
  */
 function enterGrand() {
+  const lv = currentLevel();
   const chk = engine.checkLevelClear(state, course);
   if (!engine.chaptersAllDone(state, course) || !engine.isComprehensiveDone(state, course) || !chk.wrongCleared) {
     // 守卫拦住：还原入口高亮，别让用户以为进了大检测却还在学习内容
@@ -1283,13 +1331,18 @@ function enterGrand() {
     resumeFlow(); return;
   }
   const ls = state.levelStates[state.levelId];
+  const fresh = !ls.grandStarted;
   // 首次进入（grandStarted=false）才清空旧作答重开；进行中/刷新续做不清
-  if (!ls.grandStarted) engine.markGrandStarted(state, course);
+  if (fresh) engine.markGrandStarted(state, course);
   engine.switchMode(state, 'grand');
+  ui.entry = 'grand';           // 左侧高亮大检测阶段
   ui.stage = 'grand'; ui.gate = null; ui.feedback = null;
-  const qids = engine.getQueue(state, course);
-  if (!qids.length) { finishGrand(); return; }
-  goToQuestion(qids[0]);
+  // 每次进入大检测都播过场页，让用户明确知道进入了新阶段
+  showIntro('grand', '阶段切换', '大检测', `${lv.name} · 本级例题与习题随机重做，与首次对错无关`, 1800, () => {
+    const qids = engine.getQueue(state, course);
+    if (!qids.length) { finishGrand(); return; }
+    goToQuestion(qids[0]);
+  });
 }
 
 /** 大检测作答完成 → 统一进错题库清错，清完进下一级（大检测=超级章末检测） */
@@ -1317,8 +1370,10 @@ function onGrandWrongCleared() {
     engine.switchLevel(state, course, next.id);
     ui.entry = 'chapters';
     ui.stage = 'chapters';
-    showToast(`${next.name}已解锁`);
-    resumeFlow();
+    // 进入下一集开屏动画（清空错题的庆祝动画在错题库清空时已经播放）
+    showIntro('level', '恭喜通关', `进入${next.name}`, '新的一集已解锁，从知识卡片开始学习', 1800, () => {
+      resumeFlow();
+    });
     return;
   }
   // 最后一级完成 → 进终极检测
@@ -1331,9 +1386,11 @@ function enterFinal() {
   engine.switchMode(state, 'final');
   ui.entry = 'final'; ui.stage = 'final'; ui.gate = null; ui.feedback = null;
   ui.reviewMode = false; ui.reviewChapterIdx = null;
-  const qids = engine.getQueue(state, course, 'final');
-  if (!qids.length) { finishFinal(); return; }
-  goToQuestion(qids[0]);
+  showIntro('final', '最后阶段', '终极检测', '三级全部例题与习题随机混合，做完全部并清空错题库即通关', 2000, () => {
+    const qids = engine.getQueue(state, course, 'final');
+    if (!qids.length) { finishFinal(); return; }
+    goToQuestion(qids[0]);
+  });
 }
 
 /** 终极检测作答完成 → 统一进终极错题库清错，清完课程通关 */
@@ -1840,7 +1897,11 @@ root.addEventListener('click', (e) => {
     if (key === 'chapters') {
       resumeFlow();
     } else if (key === 'grand') {
+      if (!engine.canEnterGrand(state, course)) { ui.entry = 'chapters'; showToast('先完成本章学习、综合题并清空错题库', 'warn'); resumeFlow(); return; }
       enterGrand();
+    } else if (key === 'final') {
+      if (!engine.canEnterFinal(state, course)) { showToast('三级全部通关后才能进入终极检测', 'warn'); return; }
+      enterFinal();
     } else if (key === 'wrong') {
       openWrongBank();
     }
@@ -1996,6 +2057,10 @@ root.addEventListener('click', (e) => {
 }
 
   if (act === 'jump-q') { goToQuestion(el.dataset.qid); return; }
+  if (act === 'intro-skip') {
+    if (ui.intro && ui.intro.finish) ui.intro.finish();
+    return;
+  }
   if (act === 'next-after-explain') { goNext(); return; }
   if (act === 'retry-same') {
     ui.feedback = null;

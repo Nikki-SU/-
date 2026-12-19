@@ -129,6 +129,26 @@ check('终极检测：整轮做完 + 终极错题库清空 → 课程通关', ()
   assert.equal(c.cleared, true, '终极错题库清空 → 课程通关');
 });
 
+check('入口禁用态：大检测/终极检测在做不了时判定为不可进入', () => {
+  const s = engine.createInitialState(course, '入口禁用');
+  // 初始：大检测不可进（章节没做完），终极检测不可进（三级没通关）
+  assert.equal(engine.canEnterGrand(s, course, 'primary'), false, '初始大检测不可进');
+  assert.equal(engine.canEnterFinal(s, course), false, '初始终极检测不可进');
+  // 把本级章节+综合做完、错题库清空 → 大检测可进
+  const lv = course.levels[0];
+  engine.chapterSections(course, lv.id).forEach((_, i) => engine.markChapterDone(s, course, i));
+  engine.markComprehensiveDone(s);
+  assert.equal(engine.canEnterGrand(s, course, lv.id), true, '做完章节+综合后大检测可进');
+  // 制造一道错题 → 大检测又不可进
+  const q = lv.questions[0];
+  s.current.mode = 'study';
+  engine.commitAnswer(s, course, q.id, 'text:错', evalWrong);
+  assert.equal(engine.canEnterGrand(s, course, lv.id), false, '错题库未清时大检测不可进');
+  // 三级全通关 → 终极检测可进
+  for (const l of course.levels) s.levelStates[l.id].cleared = true;
+  assert.equal(engine.canEnterFinal(s, course), true, '三级通关后终极检测可进');
+});
+
 check('通关后：只清终极检测进度，保留三级学习进度，可反复刷', () => {
   const s = engine.createInitialState(course, '只清终极');
   for (const lv of course.levels) s.levelStates[lv.id].cleared = true;

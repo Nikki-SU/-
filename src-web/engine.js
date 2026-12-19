@@ -536,6 +536,20 @@ export function canAccessLevel(state, course, levelId) {
   return !!state.levelStates[prev.id]?.cleared;
 }
 
+/** 本级大检测是否可做：章节+综合全做完、且错题库已清（与 enterGrand 守卫一致） */
+export function canEnterGrand(state, course, levelId = state.levelId) {
+  const ls = state.levelStates[levelId];
+  if (!ls) return false;
+  return chaptersAllDone(state, course, levelId) &&
+    isComprehensiveDone(state, course, levelId) &&
+    ls.wrongIds.length === 0;
+}
+
+/** 终极检测是否可做：三级全部通关（作为大检测阶段下的最终环节） */
+export function canEnterFinal(state, course) {
+  return course.levels.every((l) => !!state.levelStates[l.id]?.cleared);
+}
+
 export function switchLevel(state, course, levelId) {
   if (!canAccessLevel(state, course, levelId)) return false;
   state.levelId = levelId;

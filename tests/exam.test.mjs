@@ -46,6 +46,25 @@ check('大检测打乱：不同种子顺序不同，同种子稳定', () => {
   assert.equal(a.length, engine.examQuestionIds(course, 'primary').length, '打乱不改变题数');
 });
 
+check('每次进入检测题目顺序都不同（大检测与终极检测各自换种子）', () => {
+  // 大检测：每进入一次 markGrandStarted 生成新种子 → 队列顺序不同
+  const s1 = engine.createInitialState(course, '换种子1');
+  engine.markGrandStarted(s1, course);
+  const q1 = engine.getQueue(s1, course, 'grand');
+  const s2 = engine.createInitialState(course, '换种子2');
+  engine.markGrandStarted(s2, course);
+  const q2 = engine.getQueue(s2, course, 'grand');
+  assert.notDeepEqual(q1, q2, '两次进入大检测题目顺序应不同');
+  // 终极检测：resetFinalOnly / markFinalStarted 每次换种子
+  const f1 = engine.createInitialState(course, '换种子f1');
+  engine.markFinalStarted(f1, course);
+  const fq1 = engine.getQueue(f1, course, 'final');
+  engine.resetFinalOnly(f1);
+  engine.markFinalStarted(f1, course);
+  const fq2 = engine.getQueue(f1, course, 'final');
+  assert.notDeepEqual(fq1, fq2, '反复刷终极检测题目顺序应每次不同');
+});
+
 check('大检测：做错即时更正仍留错题库；整轮做完才标记完成', () => {
   const s = engine.createInitialState(course, '大检测回归');
   engine.markGrandStarted(s, course);

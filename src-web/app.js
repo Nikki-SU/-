@@ -7,6 +7,7 @@ import { parseCourse, LEVELS, findQuestion, countBlanks } from './parser.js';
 import * as engine from './engine.js';
 import * as store from './fsstore.js';
 import { DEMO_MARKDOWN } from './demo-content.js';
+import { POPULATION_MARKDOWN } from './course-population.js';
 
 const root = document.getElementById('app');
 
@@ -437,7 +438,8 @@ function renderWelcome() {
           <div><b>图形导航</b><span>流程条点节点翻页，错题库随时独立清理</span></div>
         </div>
         <div class="welcome-actions">
-          <button class="btn primary lg" data-act="use-demo">使用内置示例课程</button>
+          <button class="btn primary lg" data-act="use-population">学习《人口理论与思想》</button>
+          <button class="btn ghost lg" data-act="use-demo">使用内置示例课程</button>
           <button class="btn ghost lg" data-act="open-import">导入 Markdown 课程</button>
         </div>
         <button class="link-btn" data-act="open-settings">配置 AI 判题 Key（填空 / 问答 / 名词解释需要）</button>
@@ -1520,6 +1522,11 @@ root.addEventListener('click', (e) => {
   if (act === 'use-demo') {
     ui.importOpen = false; ui.coursesOpen = false;
     importMarkdown(DEMO_MARKDOWN, '内置示例课程.md');
+    return;
+  }
+  if (act === 'use-population') {
+    ui.importOpen = false; ui.coursesOpen = false;
+    importMarkdown(POPULATION_MARKDOWN, '人口理论与思想_两书精读.md');
     return;
   }
   if (act === 'open-settings') { ui.settingsOpen = true; render(); return; }

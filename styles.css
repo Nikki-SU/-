@@ -263,8 +263,8 @@ button { cursor: pointer; }
 }
 .side-entry:hover { background: var(--surface); color: var(--primary-deep); }
 .side-entry.active { background: var(--primary-soft); color: var(--primary-deep); border-color: var(--primary-line); }
-.side-entry.sub { padding-left: 26px; font-size: var(--fs-1); opacity: .9; }
-.side-entry.sub::before { content: '└ '; opacity: .5; }
+.side-entry.sub { padding-left: 26px; font-size: var(--fs-1); opacity: .9; justify-content: flex-start; gap: 5px; }
+.side-entry.sub::before { content: '└'; opacity: .5; }
 .side-entry.is-disabled,
 .side-entry.is-disabled:hover {
   opacity: .4; color: var(--ink-2); cursor: not-allowed;
@@ -604,14 +604,67 @@ button { cursor: pointer; }
   position: absolute; top: -20px; width: 9px; height: 16px; border-radius: 2px;
   animation: fall 2.6s ease-in forwards;
 }
+.confetti i.ribbon { width: 7px; height: 26px; border-radius: 3px; }
+.confetti.fx-level i { animation-name: riseFall; }
+.confetti.fx-boss i { animation-name: fallDrift; }
+/* 长彩带横向摆动 */
+@keyframes fallDrift {
+  0% { transform: translate(0,-20px) rotate(0); opacity: 1; }
+  100% { transform: translate(var(--drift,0),105vh) rotate(760deg); opacity: .9; }
+}
+@keyframes riseFall {
+  0% { transform: translate(0,105vh) rotate(0); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translate(var(--drift,0),-20px) rotate(720deg); opacity: 0; }
+}
+
 .intro-overlay {
   position: fixed; inset: 0; z-index: 260; display: grid; place-items: center;
-  background: var(--bg); cursor: pointer; animation: fade .25s ease both;
+  background: var(--bg); cursor: pointer; animation: fade .25s ease both; overflow: hidden;
 }
-.intro-card { animation: introIn .5s cubic-bezier(.2,.8,.2,1) both; border: 1px solid var(--primary-line); }
+.intro-card { animation: introIn .5s cubic-bezier(.2,.8,.2,1) both; border: 1px solid var(--primary-line); position: relative; z-index: 2; }
 .intro-kicker { color: var(--primary); font-size: var(--fs-2); letter-spacing: .12em; margin-bottom: 6px; }
 .intro-hint { margin-top: 4px; color: var(--ink-2); font-size: var(--fs-1); opacity: .7; }
 @keyframes introIn { from { opacity: 0; transform: translateY(24px) scale(.96); } to { opacity: 1; transform: none; } }
+
+/* 大检测 = 打 boss：暗场 + 闪电 + 冲击波 + 卡片入场震动 */
+.intro-overlay.fx-boss { background: var(--boss-bg, #1c1216); }
+.intro-overlay.fx-boss .intro-card {
+  background: var(--boss-card, #2a1a20); border-color: var(--no);
+  box-shadow: 0 0 60px var(--boss-glow, rgba(225,29,72,.45));
+  animation: bossIn .6s cubic-bezier(.2,1.4,.3,1) both, bossQuake .5s .55s ease-in-out both;
+}
+.intro-overlay.fx-boss .intro-kicker { color: var(--no); }
+.intro-overlay.fx-boss .intro-card .big-icon.ok { color: var(--warn); }
+.intro-overlay.fx-boss .intro-card h2 { color: var(--bg); }
+.boss-badge {
+  display: inline-block; margin-bottom: 10px; padding: 4px 16px; border: 2px solid var(--no);
+  border-radius: var(--r-pill); color: var(--no); font-size: var(--fs-3);
+  letter-spacing: .3em; font-weight: 500; animation: bossBadge 1s ease-in-out infinite alternate;
+}
+.fx-flash { position: absolute; inset: 0; background: var(--no); animation: flash .7s .1s ease-out both; }
+.fx-shock {
+  position: absolute; left: 50%; top: 50%; width: 40vmin; height: 40vmin; margin: -20vmin 0 0 -20vmin;
+  border: 3px solid var(--no); border-radius: 50%; animation: shock 1.5s ease-out infinite;
+}
+.fx-shock.shock-b { animation-delay: .75s; }
+@keyframes bossIn { from { opacity: 0; transform: scale(.4) rotate(-6deg); } to { opacity: 1; transform: none; } }
+@keyframes bossQuake { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-8px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-5px); } 80% { transform: translateX(4px); } }
+@keyframes bossBadge { from { opacity: .55; } to { opacity: 1; box-shadow: 0 0 18px var(--no); } }
+@keyframes flash { 0% { opacity: .55; } 100% { opacity: 0; } }
+@keyframes shock { 0% { transform: scale(.3); opacity: .7; } 100% { transform: scale(2.6); opacity: 0; } }
+
+/* 进入下一集 = 升级：金色上升彩带 + 光环扩散 */
+.intro-overlay.fx-level .intro-card { border-color: var(--ok); animation: levelUp .6s cubic-bezier(.2,1.3,.3,1) both; }
+.intro-overlay.fx-level .intro-kicker { color: var(--ok); }
+.intro-overlay.fx-level .intro-card .big-icon.ok { color: var(--ok); }
+@keyframes levelUp { from { opacity: 0; transform: translateY(40px) scale(.85); } to { opacity: 1; transform: none; } }
+
+/* 终极检测 = 星芒：金色主题 + 缓慢旋转光环 */
+.intro-overlay.fx-final .intro-card { border-color: var(--warn); animation: finalIn .7s cubic-bezier(.2,1.2,.3,1) both; }
+.intro-overlay.fx-final .intro-kicker { color: var(--warn); }
+.intro-overlay.fx-final .intro-card .big-icon.ok { color: var(--warn); }
+@keyframes finalIn { from { opacity: 0; transform: scale(.5) rotate(-10deg); } to { opacity: 1; transform: none; } }
 
 /* ---------------- 弹窗 ---------------- */
 .modal-mask {

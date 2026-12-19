@@ -150,11 +150,28 @@ function showToast(msg, type = 'ok') {
   }, 2200);
 }
 
-function confetti() {
-  const colors = ['#6366f1', '#22c55e', '#f59e0b', '#ec4899', '#38bdf8', '#a855f7'];
-  let html = '<div class="confetti" aria-hidden="true">';
-  for (let i = 0; i < 46; i++) {
-    html += `<i style="left:${(Math.random() * 100).toFixed(1)}%;animation-delay:${(Math.random() * 0.7).toFixed(2)}s;background:${colors[i % colors.length]}"></i>`;
+/**
+ * 彩带动效。intensity: 'calm'（清空错题库）| 'boss'（大检测）| 'level'（进入下一集）
+ * boss 用更多纸屑 + 长彩带 + 双侧火花，level 用上升式金色彩带。
+ */
+function confetti(intensity = 'calm') {
+  const palette = {
+    calm: ['#6366f1', '#22c55e', '#f59e0b', '#ec4899', '#38bdf8', '#a855f7'],
+    boss: ['#e11d48', '#f59e0b', '#ef4444', '#f97316', '#fbbf24', '#dc2626'],
+    level: ['#6366f1', '#22c55e', '#f59e0b', '#38bdf8', '#a855f7', '#14b8a6'],
+  }[intensity] || ['#6366f1', '#22c55e', '#f59e0b', '#ec4899', '#38bdf8', '#a855f7'];
+  const count = intensity === 'boss' ? 110 : (intensity === 'level' ? 80 : 72);
+  let html = `<div class="confetti fx-${intensity}" aria-hidden="true">`;
+  for (let i = 0; i < count; i++) {
+    const left = (Math.random() * 100).toFixed(1);
+    const delay = (Math.random() * 0.8).toFixed(2);
+    const dur = (1.9 + Math.random() * 1.4).toFixed(2);
+    const kind = i % 6 === 0 ? ' ribbon' : ''; // 每 6 片有 1 条长彩带
+    const drift = ((Math.random() - 0.5) * 160).toFixed(0);
+    html += `<i class="${kind.trim()}" style="left:${left}%;animation-delay:${delay}s;animation-duration:${dur}s;--drift:${drift}px;background:${palette[i % palette.length]}"></i>`;
+  }
+  if (intensity === 'boss') {
+    html += '<span class="fx-flash"></span><span class="fx-shock shock-a"></span><span class="fx-shock shock-b"></span>';
   }
   return html + '</div>';
 }
@@ -1052,17 +1069,24 @@ function renderCourses() {
 }
 
 function renderCelebration() {
-  return `${confetti()}<div class="toast celebrate">错题库已清空</div>`;
+  return `${confetti('calm')}<div class="toast celebrate">错题库已清空</div>`;
 }
 
-/** 过场页：进入大检测/终极检测/下一集时短暂展示，让用户知道阶段切换 */
+/**
+ * 过场页：三种场景各有动效
+ * - grand（大检测）：打 boss 特效——暗红闪电、冲击波、红色警告卡
+ * - level（进入下一集）：升级特效——金色上升彩带、光环扩散
+ * - final（终极检测）：终极特效——金紫星芒、密集彩带
+ */
 function renderIntro() {
   const i = ui.intro;
-  const icon = i.kind === 'final' ? '★' : (i.kind === 'level' ? '◈' : '✓');
+  const icon = i.kind === 'final' ? '★' : (i.kind === 'level' ? '↑' : '⚔');
+  const fx = i.kind === 'grand' ? 'boss' : (i.kind === 'level' ? 'level' : 'final');
   return `
-    <div class="intro-overlay" data-act="intro-skip">
-      ${confetti()}
+    <div class="intro-overlay fx-${fx}" data-act="intro-skip">
+      ${confetti(fx)}
       <div class="big-card intro-card">
+        ${i.kind === 'grand' ? '<div class="boss-badge">BOSS</div>' : ''}
         <div class="big-icon ok">${icon}</div>
         <div class="intro-kicker">${escapeHtml(i.kicker || '')}</div>
         <h2>${escapeHtml(i.title)}</h2>

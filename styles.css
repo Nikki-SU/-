@@ -11,16 +11,24 @@
    font-weight 声明为覆盖区间，避免浏览器对同一字体做 synthetic bold 造成粗细不一。 */
 @font-face {
   font-family: 'Crimson Pro';
-  src: url('fonts/CrimsonPro.woff2?v=4') format('woff2'),
-       url('fonts/CrimsonPro.ttf?v=4') format('truetype');
+  src: url('fonts/CrimsonPro.woff2?v=5') format('woff2'),
+       url('fonts/CrimsonPro.ttf?v=5') format('truetype');
   font-weight: 200 900;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'LXGW Neo ZhiSong';
-  src: url('fonts/LXGWNeoZhiSong.woff2?v=4') format('woff2'),
-       url('fonts/LXGWNeoZhiSong.ttf?v=4') format('truetype');
+  src: url('fonts/LXGWNeoZhiSong.woff2?v=5') format('woff2'),
+       url('fonts/LXGWNeoZhiSong.ttf?v=5') format('truetype');
+  font-weight: 400 700;
+  font-display: swap;
+}
+/* 按需后备：整份霞鹜新致宋中常用字之外的全部字形（生僻字/繁体/假名/希腊/西里尔/符号等）。
+   只有页面出现主字体没有的字时浏览器才会下载，平时不加载。 */
+@font-face {
+  font-family: 'LXGW Neo ZhiSong Ext';
+  src: url('fonts/LXGWNeoZhiSong-ext.woff2?v=5') format('woff2');
   font-weight: 400 700;
   font-display: swap;
 }
@@ -81,8 +89,8 @@
   --lh-body: 1.55;
   --lh-tight: 1.25;
 
-  /* 全站一套开源字体：Crimson Pro（英文）+ 霞鹜新致宋（中文），不区分正文/界面 */
-  --font: 'Crimson Pro', 'LXGW Neo ZhiSong', 'Songti SC', 'Source Han Serif SC', serif;
+  /* 全站一套开源字体：Crimson Pro（英文）+ 霞鹜新致宋（中文，含按需扩展字形），不区分正文/界面 */
+  --font: 'Crimson Pro', 'LXGW Neo ZhiSong', 'LXGW Neo ZhiSong Ext', 'Songti SC', 'Source Han Serif SC', serif;
 
   --ease: cubic-bezier(.2, .8, .2, 1);
 }

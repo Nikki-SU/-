@@ -16,7 +16,8 @@
 }
 @font-face {
   font-family: 'NotoSerifSC';
-  src: url('fonts/NotoSerifSC.ttf') format('truetype');
+  src: url('fonts/NotoSerifSC.woff2?v=3') format('woff2'),
+       url('fonts/NotoSerifSC.ttf?v=3') format('truetype');
   font-weight: 400 700;
   font-display: swap;
 }

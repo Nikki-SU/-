@@ -15,9 +15,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = r"E:/DSH/home/dsh-claude-style/fonts/DSH-Prose.ttf"
 OUT = os.path.join(ROOT, "fonts", "NotoSerifSC.ttf")
 
-# 收集所有会出现在界面上的文本
+# 收集所有会出现在界面上的文本（含内置课程内容，新增 src-web/*.js 自动纳入）
 texts = []
-for rel in ["src-web/app.js", "src-web/demo-content.js", "src-web/engine.js", "src-web/parser.js", "index.html"]:
+web_dir = os.path.join(ROOT, "src-web")
+for name in sorted(os.listdir(web_dir)):
+    if name.endswith(".js"):
+        with open(os.path.join(web_dir, name), encoding="utf-8") as f:
+            texts.append(f.read())
+for rel in ["index.html", "courses/人口理论与思想_两书精读.md"]:
     p = os.path.join(ROOT, rel)
     if os.path.exists(p):
         with open(p, encoding="utf-8") as f:

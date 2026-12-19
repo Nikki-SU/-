@@ -86,6 +86,7 @@ const ui = {
   chapterExpanded: false, // 章节列表两态：折叠只显示当前章，展开显示全部
   activeStageId: null,    // 流程条当前展开在 30%~70% 区的大节点
   activeSubId: null,      // 内容区当前显示的小节点
+  sidebarOpen: false,     // 窄屏抽屉目录是否展开
 };
 
 /* ---------------- 工具 ---------------- */
@@ -241,6 +242,7 @@ function loadMarkdown(md, key, saved) {
   ui.chapterExpanded = false;
   ui.activeStageId = null;
   ui.activeSubId = null;
+  ui.sidebarOpen = false;
   clearTimers();
   const first = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
   const chIdx = engine.currentChapterIndex(state, course, first.id);
@@ -377,6 +379,7 @@ function render() {
     ${ui.noKeyNotice ? `<div class="no-key-notice" role="alert"><b>未配置 AI，无法判分</b><span>· 请在设置中填写 API Key</span><button class="btn ghost sm" data-act="open-settings">去设置</button></div>` : ''}
     <div class="layout">
       ${renderSidebar(lv, pct, done, total)}
+      ${ui.sidebarOpen ? '<div class="sidebar-mask" data-act="toggle-sidebar" aria-hidden="true"></div>' : ''}
       <main class="main">
         ${renderFlowbar()}
         <div class="content" id="content">${renderMain(lv, q)}</div>
@@ -469,13 +472,14 @@ function renderHeader(lv) {
   const stage = topbarStageLabel();
   return `
     <header class="topbar">
+      <button class="menu-btn" data-act="toggle-sidebar" aria-label="打开目录" title="目录">☰</button>
       <span class="brand-mark" aria-hidden="true">学</span>
       <div class="topbar-titles">
         <span class="course-name">${escapeHtml(courseKey)}</span>
         <span class="topbar-sub"><span class="level-badge">${escapeHtml(lv.name)}</span>${stage ? `<span class="stage-sep">·</span><span class="stage-label">${escapeHtml(stage)}</span>` : ''}</span>
       </div>
       <span class="spacer"></span>
-      <button class="topbar-action" data-act="open-courses">切换课程</button>
+      <button class="topbar-action" data-act="open-courses"><span class="ta-lg">切换</span>课程</button>
       <button class="plus-btn" data-act="open-import" aria-label="导入课程" title="导入课程">＋</button>
       <button class="topbar-action" data-act="open-settings">设置</button>
     </header>
@@ -493,8 +497,9 @@ function renderSidebar(lv, pct, done, total) {
       <span>${label}</span>${badge ? `<span class="badge">${badge}</span>` : ''}
     </button>`;
   return `
-    <aside class="sidebar">
+    <aside class="sidebar ${ui.sidebarOpen ? 'open' : ''}">
       <div class="side-fixed">
+        <button class="side-close" data-act="toggle-sidebar" aria-label="关闭目录" title="关闭">✕</button>
         <div class="side-progress">
           <div class="ring" style="--p:${pct}%"><div class="ring-in"><b>${pct}%</b><small>${done}/${total}</small></div></div>
           <div class="side-progress-meta"><span class="sp-label">本级进度</span><span class="sp-value">${done} / ${total} 题</span></div>
@@ -1461,10 +1466,16 @@ async function submitAnswer(manual = false) {
     render();
     setTimeout(() => { ui.celebrate = false; render(); }, 2400);
   }
+  // 只有整张解析卡无需滚动时才自动前进；需要滚动的解析必须由用户读完再点一次
   if (result.correct && !result.showExplanation) {
-    ui.advanceTimer = setTimeout(() => {
-      if (ui.feedback) goNext();
-    }, 1100);
+    const fbCard = root.querySelector('.feedback-card');
+    const needsScroll = fbCard && fbCard.scrollHeight > fbCard.clientHeight + 4;
+    if (!needsScroll) {
+      ui.advanceTimer = setTimeout(() => {
+        ui.advanceTimer = null;
+        if (ui.feedback) goNext();
+      }, 1100);
+    }
   }
 }
 
@@ -1494,9 +1505,15 @@ function resetProgress() {
   showToast('进度已重置，请从卡片重新学起');
 }
 
-// 触屏翻页后浏览器还会补发一次 click，用时间戳去重，避免连翻两页
-let lastTouchNav = 0;
+// 滚动保护：卡片/解析在各自容器内滚动（触摸滑动、惯性、滚轮、点停惯性）都不算翻页或“继续”。
+// 任何容器滚动后的一小段时间内，翻页/继续/作答类点击一律忽略，必须再明确点一次。
+const SCROLL_GUARD_MS = 420;
+let lastScrollAt = 0;
+let touchStartPt = null;
+let gestureMoved = false;
 const NAV_EXCLUDE = 'button, input, textarea, select, a, label, [data-act], .overlay, .feedback-card';
+// 紧跟在滚动之后、容易被“停滚动的那一下”误触发的点击目标
+const SCROLL_SENSITIVE = '[data-act="pick"], [data-act="submit-answer"], [data-act="card-done"], [data-act="card-example"], [data-act="cards-done"], [data-act="start-studying"]';
 
 /** 判断落点是否在内容区的可翻页空白处，并返回左/右半区方向 */
 function contentNavSide(target, clientX) {
@@ -1508,15 +1525,79 @@ function contentNavSide(target, clientX) {
   return clientX < rect.left + rect.width / 2 ? -1 : 1;
 }
 
+/** 窄屏抽屉开合：只切类名和遮罩，不整体重绘，避免内容区滚动位置被重置 */
+function syncSidebarDom() {
+  const sb = root.querySelector('.sidebar');
+  if (sb) sb.classList.toggle('open', ui.sidebarOpen);
+  const oldMask = root.querySelector('.sidebar-mask');
+  if (ui.sidebarOpen) {
+    if (!oldMask) {
+      const mask = document.createElement('div');
+      mask.className = 'sidebar-mask';
+      mask.dataset.act = 'toggle-sidebar';
+      mask.setAttribute('aria-hidden', 'true');
+      root.appendChild(mask);
+    }
+  } else if (oldMask) {
+    oldMask.remove();
+  }
+}
+
+// scroll 不冒泡，用捕获阶段才能拿到所有内部容器的滚动；滚动时顺手取消自动前进
+root.addEventListener('scroll', () => {
+  lastScrollAt = Date.now();
+  if (ui.advanceTimer) {
+    clearTimeout(ui.advanceTimer);
+    ui.advanceTimer = null;
+  }
+}, true);
+
+root.addEventListener('touchstart', (e) => {
+  const t = e.touches && e.touches[0];
+  if (!t) return;
+  touchStartPt = { x: t.clientX, y: t.clientY };
+  gestureMoved = false;
+}, { passive: true });
+
+root.addEventListener('touchmove', (e) => {
+  const t = e.touches && e.touches[0];
+  if (!t || !touchStartPt) return;
+  if (Math.abs(t.clientX - touchStartPt.x) > 8 || Math.abs(t.clientY - touchStartPt.y) > 8) {
+    gestureMoved = true;
+    lastScrollAt = Date.now();
+  }
+}, { passive: true });
+
+root.addEventListener('touchend', () => {
+  // 滑动结束（含惯性刚开始）后保持保护窗口，避免补发的 click 被当成翻页
+  if (gestureMoved) lastScrollAt = Date.now();
+  setTimeout(() => { gestureMoved = false; }, SCROLL_GUARD_MS);
+}, { passive: true });
+
 root.addEventListener('click', (e) => {
-  // 内容区本身可点：左半区上一块、右半区下一块，不渲染任何大按钮
-  if (Date.now() - lastTouchNav > 700) {
+  const target = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement) || null;
+  const scrolled = Date.now() - lastScrollAt < SCROLL_GUARD_MS;
+  if (scrolled && target && typeof target.closest === 'function') {
+    // 这一下只当“停住滚动”：解析层不前进、遮罩不关闭、选项/作答不被误触
+    if (target.closest('.overlay')) return;
+    if (target.classList.contains('modal-mask')) return;
+    if (target.closest('#content') && target.closest(SCROLL_SENSITIVE)) return;
+  }
+  // 内容区本身可点：左半区上一块、右半区下一块，不渲染任何大按钮（刚滚动过则先不翻页）
+  if (!scrolled) {
     const side = contentNavSide(e.target, e.clientX);
     if (side) { nudgeContent(side); return; }
   }
-  const el = e.target.closest('[data-act]');
+  const el = target && target.closest ? target.closest('[data-act]') : null;
   if (!el) return;
   const act = el.dataset.act;
+
+  if (act === 'toggle-sidebar') { ui.sidebarOpen = !ui.sidebarOpen; syncSidebarDom(); return; }
+  // 在抽屉里选入口/章节后自动收起抽屉（展开章节列表本身不算“选完”）
+  if (ui.sidebarOpen && el.closest('.sidebar') && act !== 'toggle-chapters' && act !== 'expand-chapters') {
+    ui.sidebarOpen = false;
+    syncSidebarDom();
+  }
 
   if (act === 'overlay-noop') return;
   if (act === 'use-demo') {
@@ -1855,19 +1936,6 @@ root.addEventListener('input', (e) => {
   }
 });
 
-/** 触屏：原生 touch 事件翻页，随后补发的 click 由 lastTouchNav 去重 */
-root.addEventListener('touchend', (e) => {
-  const t = e.changedTouches && e.changedTouches[0];
-  if (!t) return;
-  const target = typeof document.elementFromPoint === 'function'
-    ? document.elementFromPoint(t.clientX, t.clientY)
-    : e.target;
-  const side = contentNavSide(target, t.clientX);
-  if (!side) return;
-  lastTouchNav = Date.now();
-  nudgeContent(side);
-}, { passive: true });
-
 /** 物理按键：← 上一块 / → 下一块；输入框聚焦时不接管，避免打字时光标乱跳 */
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -1880,6 +1948,13 @@ window.addEventListener('keydown', (e) => {
   if (!course || !state) return;
   e.preventDefault();
   nudgeContent(e.key === 'ArrowLeft' ? -1 : 1);
+});
+
+window.addEventListener('resize', () => {
+  if (ui.sidebarOpen && window.innerWidth > 900) {
+    ui.sidebarOpen = false;
+    syncSidebarDom();
+  }
 });
 
 root.addEventListener('change', (e) => {

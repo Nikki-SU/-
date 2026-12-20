@@ -264,7 +264,6 @@ button { cursor: pointer; }
 .side-entry:hover { background: var(--surface); color: var(--primary-deep); }
 .side-entry.active { background: var(--primary-soft); color: var(--primary-deep); border-color: var(--primary-line); }
 .side-entry.sub { padding-left: 26px; font-size: var(--fs-1); opacity: .9; justify-content: flex-start; gap: 5px; }
-.side-entry.sub::before { content: '└'; opacity: .5; }
 .side-entry.is-disabled,
 .side-entry.is-disabled:hover {
   opacity: .4; color: var(--ink-2); cursor: not-allowed;

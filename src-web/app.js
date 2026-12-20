@@ -84,6 +84,7 @@ const ui = {
   importOpen: false,
   coursesOpen: false,
   celebrate: false,
+  celebrateTimer: null,   // 错题库清空彩带的收尾定时器，进入过场页时取消，避免重建 DOM 导致动画重播
   intro: null,            // 过场页：{ kind, title, subtitle, cta }，进入大检测/终极检测/下一集时短暂展示
   toast: null,
   chapterExpanded: false, // 章节列表两态：折叠只显示当前章，展开显示全部
@@ -409,7 +410,7 @@ function render() {
     ${ui.settingsOpen ? renderSettings() : ''}
     ${ui.importOpen ? renderImport() : ''}
     ${ui.coursesOpen ? renderCourses() : ''}
-    ${ui.celebrate ? renderCelebration() : ''}
+    ${ui.celebrate && !ui.intro ? renderCelebration() : ''}
     ${ui.intro ? renderIntro() : ''}
     ${ui.toast ? `<div class="toast ${ui.toast.type}">${escapeHtml(ui.toast.msg)}</div>` : ''}
   `;
@@ -1103,6 +1104,9 @@ function renderIntro() {
 let introSeq = 0;
 function showIntro(kind, kicker, title, subtitle, ms, done) {
   const seq = ++introSeq;
+  // 开屏页接管彩带：取消上一场"错题库清空"的庆祝定时器，避免它到点重建 DOM 让动画重播
+  if (ui.celebrateTimer) { clearTimeout(ui.celebrateTimer); ui.celebrateTimer = null; }
+  ui.celebrate = false;
   ui.intro = { kind, kicker, title, subtitle };
   render();
   const finish = () => {
@@ -1649,7 +1653,12 @@ async function submitAnswer(manual = false) {
   if (result.removedFromWrong && result.wrongCount === 0) {
     ui.celebrate = true;
     render();
-    setTimeout(() => { ui.celebrate = false; render(); }, 2400);
+    if (ui.celebrateTimer) clearTimeout(ui.celebrateTimer);
+    ui.celebrateTimer = setTimeout(() => {
+      ui.celebrateTimer = null;
+      ui.celebrate = false;
+      render();
+    }, 2400);
   }
   // 只有整张解析卡无需滚动时才自动前进；需要滚动的解析必须由用户读完再点一次
   if (result.correct && !result.showExplanation) {

@@ -81,6 +81,8 @@ const ui = {
   advanceTimer: null,
   judging: false,
   settingsOpen: false,
+  pendingTypeChange: false, // 题型开关变化后，做完当前题再生效（goNext 消费）
+  debtNotice: false,        // 是否显示还债提示
   importOpen: false,
   coursesOpen: false,
   celebrate: false,
@@ -384,20 +386,68 @@ function activeStage(stages) {
 
 /* ---------------- 渲染 ---------------- */
 
+/**
+ * 欠债门禁（状态机硬约束）：只要有欠债，就必须先还，跟 UI 提不提示无关。
+ * 非 debt 模式且存在欠债 → 强制进入 debt 模式。返回是否发生了强制切换。
+ */
+function enforceDebtGate() {
+  if (!state || !course) return false;
+  if (state.current && state.current.mode === 'debt') return false;
+  const debt = engine.computeDebt(state, course, effectiveSettings());
+  if (!debt.length) return false;
+  const target = engine.startDebt(state, course, effectiveSettings());
+  if (target) {
+    ui.view = 'question'; ui.feedback = null; ui.answerDraft = ''; ui.selected = [];
+    ui.debtNotice = true;
+    return true;
+  }
+  return false;
+}
+
+/** 题型欠债提示条：有欠债就显示（强制，无"知道了"跳过——债务只能靠还清消除）。 */
+function renderDebtNotice() {
+  if (!state || !course) return '';
+  if (state.current && state.current.mode === 'debt') return '';
+  const debt = engine.computeDebt(state, course, effectiveSettings());
+  if (!debt.length) return '';
+  const byType = {};
+  for (const d of debt) {
+    if (!byType[d.typeKey]) byType[d.typeKey] = { name: d.typeName, lv: d.levelName, missing: 0, wrong: 0 };
+    byType[d.typeKey].missing += d.missing;
+    byType[d.typeKey].wrong += d.wrong;
+  }
+  const parts = Object.values(byType)
+    .map((x) => `${x.name}（${x.lv}起 差${x.missing}题${x.wrong ? '·错' + x.wrong : ''}）`).join('、');
+  return `<div class="debt-notice" role="alert">
+    <span><b>必须先补题型欠债</b>：${escapeHtml(parts)} · 补完才能继续学习</span>
+    <button class="btn primary sm" data-act="start-debt">去补</button>
+  </div>`;
+}
+
 function render() {
   if (!course) {
     root.innerHTML = renderWelcome();
     return;
   }
+  // 欠债是状态机硬门禁：任何渲染前都检查，非 debt 模式有欠债就强制进入还债
+  if (enforceDebtGate()) { /* 已切到 debt 模式，下方按新状态渲染 */ }
   const lv = currentLevel();
   const q = currentQuestion();
   const total = lv.questions.length;
   const done = lv.questions.filter((x) => state.attempts[x.id] && state.attempts[x.id].count > 0).length;
   const pct = total ? Math.round((done / total) * 100) : 0;
   root.innerHTML = `
+    <style>
+    .type-toggles{display:flex;flex-wrap:wrap;gap:8px 14px;margin-bottom:8px}
+    .type-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-2);cursor:pointer}
+    .type-toggle input{accent-color:var(--accent,#d97757);width:15px;height:15px}
+    .debt-notice{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;max-width:820px;margin:0 auto 16px;padding:10px 14px;border:1px solid #f0d59a;border-radius:var(--r-md);background:#fff9e8;color:#8a5a00;font-size:var(--fs-2);line-height:1.5}
+    .debt-notice .btn{flex:none}
+    </style>
     ${renderHeader(lv)}
     ${store.getWarning() ? `<div class="storage-notice slim">⚠ ${escapeHtml(store.getWarning())}</div>` : ''}
     ${ui.noKeyNotice ? `<div class="no-key-notice" role="alert"><b>未配置 AI，无法判分</b><span>· 请在设置中填写 API Key</span><button class="btn ghost sm" data-act="open-settings">去设置</button></div>` : ''}
+    ${renderDebtNotice()}
     <div class="layout">
       ${renderSidebar(lv, pct, done, total)}
       ${ui.sidebarOpen ? '<div class="sidebar-mask" data-act="toggle-sidebar" aria-hidden="true"></div>' : ''}
@@ -1013,6 +1063,14 @@ function renderSettings() {
           <div class="settings-levels">${levelButtons}</div>
         </div>
         <div class="settings-block">
+          <div class="settings-label">题型开关（只做开启的题型；关掉的题型记录保留但不再要求）</div>
+          <div class="type-toggles">${engine.TYPE_KEYS.map((k) => {
+            const on = (s.enabledTypes || engine.TYPE_KEYS_DEFAULT).includes(k);
+            return `<label class="type-toggle"><input type="checkbox" data-type-key="${k}" ${on ? 'checked' : ''}><span>${engine.typeKeyLabel(k)}</span></label>`;
+          }).join('')}</div>
+          <div class="settings-hint">至少保留一种题型。新开题型会要求从初级补到当前级别（只刷该题型，不看卡片）。</div>
+        </div>
+        <div class="settings-block">
           <div class="settings-label">AI 判题（填空 / 问答 / 名词解释）</div>
           <label>厂商预设<select id="set-provider">${AI_PROVIDERS.map((p) => `<option value="${p.id}" ${p.id === provider ? 'selected' : ''}>${p.name}</option>`).join('')}</select></label>
           <div class="settings-hint">兼容 OpenAI 格式接口</div>
@@ -1507,6 +1565,39 @@ function goNext() {
   const q = currentQ();
   if (!q) return;
   const mode = state.current.mode;
+
+  // 还债模式：只刷单一题型，队列空则该级别该题型还清 → 推进到下一欠债级别或回原进度
+  if (mode === 'debt') {
+    const dq = engine.getQueue(state, course, 'debt');
+    const di = dq.indexOf(q.id);
+    const dnext = di >= 0 ? (dq[di + 1] || null) : (dq[0] || null);
+    if (dnext) { goToQuestion(dnext); return; }
+    const r = engine.advanceDebt(state, course);
+    if (r.done) {
+      if (Array.isArray(state.settings.debtTypes)) {
+        pendingSettings = { ...(pendingSettings || {}), debtTypes: state.settings.debtTypes };
+        store.writeGlobalSettings(pendingSettings);
+      }
+      showToast('题型欠债已还清，回到原进度');
+      ui.debtNotice = false;
+      render();
+    } else {
+      showToast(`继续补 ${r.next.name} 的欠债`);
+      ui.view = 'question'; ui.feedback = null; render();
+    }
+    return;
+  }
+
+  // 非 debt 模式下，若存在欠债，强制先还
+  if (enforceDebtGate()) { render(); return; }
+
+  // 题型开关刚变化：当前题已做完，此刻消费标记
+  if (ui.pendingTypeChange) {
+    ui.pendingTypeChange = false;
+    const fresh = engine.getQueue(state, course, mode);
+    if (fresh.length && !fresh.includes(q.id)) { goToQuestion(fresh[0]); return; }
+  }
+
   const queue = engine.getQueue(state, course, mode);
   const idx = queue.indexOf(q.id);
   // 错题（wrong / grandWrong / chapterReview）做对后会被 commitAnswer 移出队列，
@@ -1844,20 +1935,49 @@ root.addEventListener('click', (e) => {
   if (act === 'save-settings') {
     const modelPick = document.getElementById('set-model-pick');
     const pickedModel = modelPick && modelPick.value !== CUSTOM_MODEL ? modelPick.value : '';
+    // 题型开关：读所有勾选的 checkbox，至少保留一种
+    const typeEls = typeof document.querySelectorAll === 'function'
+      ? [...document.querySelectorAll('[data-type-key]')] : [];
+    const pickedTypes = typeEls.filter((el) => el.checked).map((el) => el.dataset.typeKey);
+    if (typeEls.length && !pickedTypes.length) { showToast('至少保留一种题型', 'warn'); return; }
+    if (!pickedTypes.length) pickedTypes.push(...engine.normalizeEnabledTypes((effectiveSettings()).enabledTypes));
+    // 检测变化；新开的题型标记为欠债；还清销账的不重复加。
+    const before = engine.normalizeEnabledTypes((effectiveSettings()).enabledTypes);
+    const after = engine.normalizeEnabledTypes(pickedTypes);
+    const changed = before.length !== after.length || before.some((k, i) => k !== after[i]);
+    const prevDebt = Array.isArray(effectiveSettings().debtTypes) ? effectiveSettings().debtTypes : [];
+    const newlyOpened = after.filter((k) => !before.includes(k));
+    const debtTypes = [...new Set([...prevDebt, ...newlyOpened])].filter((k) => after.includes(k));
     const values = {
       provider: document.getElementById('set-provider')?.value || 'custom',
       apiKey: document.getElementById('set-key').value.trim(),
       apiBase: document.getElementById('set-base').value.trim() || 'https://api.openai.com/v1',
       model: document.getElementById('set-model').value.trim() || pickedModel || engine.DEFAULT_SETTINGS.model,
+      enabledTypes: after,
+      debtTypes,
     };
     // 设置是全局的：欢迎页（无课程）也必须先写 localStorage，刷新 / 换课程都还在
     store.writeGlobalSettings(values);
     pendingSettings = { ...(pendingSettings || {}), ...values };
-    if (state) engine.saveSettings(state, values); // 课程内同步，保持旧存档一致
+    if (state) engine.saveSettings(state, values);
     if (values.apiKey) ui.noKeyNotice = false;
+    if (changed && state) {
+      engine.recomputeAllClears(state, course);
+      ui.pendingTypeChange = true; // 做完当前题再生效
+      ui.debtNotice = engine.computeDebt(state, course, values).length > 0;
+    }
     ui.settingsOpen = false;
     render();
-    showToast('设置已保存');
+    showToast(changed ? '设置已保存 · 题型已更新，做完当前题生效' : '设置已保存');
+    return;
+  }
+
+  if (act === 'start-debt') {
+    const target = engine.startDebt(state, course, effectiveSettings());
+    if (!target) { showToast('没有需要补的题型'); ui.debtNotice = false; render(); return; }
+    ui.view = 'question'; ui.feedback = null; ui.answerDraft = ''; ui.selected = [];
+    render();
+    showToast(`补 ${target.levelName} 的${target.typeName}（只刷该题型）`);
     return;
   }
 

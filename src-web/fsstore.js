@@ -98,8 +98,18 @@ export function readGlobalSettings() {
 export function writeGlobalSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
   const clean = {};
+  const VALID = ['single', 'multi', 'fill', 'short', 'essay', 'term'];
   for (const k of ['apiKey', 'apiBase', 'model', 'provider']) {
     if (k in settings) clean[k] = settings[k];
+  }
+  if ('enabledTypes' in settings) {
+    const arr = Array.isArray(settings.enabledTypes)
+      ? VALID.filter((k) => settings.enabledTypes.includes(k)) : [];
+    clean.enabledTypes = arr.length ? arr : [...VALID];
+  }
+  if ('debtTypes' in settings) {
+    clean.debtTypes = Array.isArray(settings.debtTypes)
+      ? [...new Set(VALID.filter((k) => settings.debtTypes.includes(k)))] : [];
   }
   return lsSet(LS_GLOBAL_SETTINGS, JSON.stringify(clean));
 }

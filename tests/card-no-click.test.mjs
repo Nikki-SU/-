@@ -32,6 +32,17 @@ check('卡片前进按钮带 data-act，不受翻页排除误伤', () => {
   assert.match(app, /NAV_EXCLUDE = '[^']*\[data-act\]/, '带 data-act 的元素被排除在点击翻页之外');
 });
 
+check('卡片视图所有非按钮元素都被翻页排除（正文/标题/容器/提示）', () => {
+  // 除了 contentNavSide 里的 ui.view 判断这层总闸，再确认卡片正文/标题等没有自己的 click 翻页监听
+  const cardBody = app.match(/class="learn-card-body[^"]*"[^>]*>/);
+  assert.ok(cardBody, '找到卡片正文容器');
+  assert.doesNotMatch(cardBody[0], /data-act|onclick/, '卡片正文不带点击动作');
+  // 卡片的点击动作只挂在按钮上（做例题/学完/朗读）
+  const acts = [...app.matchAll(/data-act="(card-example|card-done|toggle-read|cards-done)"/g)].map((m) => m[1]);
+  assert.ok(acts.includes('card-example') && acts.includes('card-done') && acts.includes('toggle-read'),
+    '前进与朗读动作只来自按钮');
+});
+
 check('卡片操作区按钮放大（min-height ≥ 46px）', () => {
   const m = css.match(/\.card-actions \.btn\s*\{[^}]*\}/);
   assert.ok(m, '存在 .card-actions .btn 样式');

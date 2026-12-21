@@ -203,14 +203,27 @@ export function currentChapterIndex(state, course, levelId = state.levelId) {
   return chs.length - 1;
 }
 
+/**
+ * 卡片例题是否处于开启题型。例题固定是选择类（单选/不定项），按 subtype 判。
+ * 题型被关掉时，例题等于“跳过”，不该要求做、也不该挡住章节完成。
+ */
+export function cardExampleEnabled(card, settings) {
+  if (!hasCardExample(card)) return false;
+  const ex = parseCardExample(card);
+  if (!ex) return false;
+  return questionEnabled({ type: 'choice', subtype: ex.subtype }, settings);
+}
+
 /** 进入「本章错题回顾」之前的前置条件：卡片图文/例题 + 本章全部习题都做过 */
 export function chapterStudyComplete(state, course, levelId, chIdx) {
   const ls = state.levelStates[levelId];
   const ch = chapterSections(course, levelId)[chIdx];
   if (!ls || !ch) return false;
   const cards = sectionCards(course, levelId, ch.id);
+  // 被题型关掉的例题视为跳过，不进入“必须做完”的判定
   const cardsOk = cards.every((c) =>
-    (ls.readCardIds || []).includes(c.id) && (!hasCardExample(c) || (ls.exampleDone || []).includes(c.id))
+    (ls.readCardIds || []).includes(c.id) &&
+    (!cardExampleEnabled(c, state.settings) || (ls.exampleDone || []).includes(c.id))
   );
   // 只按开启题型判定：关掉的题型不进流程，也不该卡住本章完成。
   // 空章（没有任何可学内容）视为"无题可做"直接满足——否则用户会被永久锁死在空章。

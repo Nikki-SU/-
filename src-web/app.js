@@ -419,6 +419,10 @@ function loadMarkdown(md, key, saved) {
   ui.sidebarOpen = false;
   clearTimers();
   const first = course.levels.find((l) => l.id === state.levelId) || course.levels[0];
+  // 先自愈：刷新/导入后，把"实际已做完"的章补上完成标记（章末被题型跳过也算该做都做了）。
+  // 否则 currentChapterIndex 会停在第一张卡片，造成"做完一章又退回开头"的打转。
+  engine.chapterSections(course, first.id).forEach((_, i) =>
+    engine.repairChapterCompletion(state, course, first.id, i));
   const chIdx = engine.currentChapterIndex(state, course, first.id);
   state.current = { mode: 'study', qid: null, index: 0, chapterIdx: chIdx };
   const ch = engine.chapterSections(course, first.id)[chIdx];
@@ -868,6 +872,8 @@ function renderCardView(lv) {
   const rawLines = parts.learn.split(/\n+/);
   const bodyHtml = rawLines.map((raw, i) => `<span class="read-line" data-line="${i}">${rich(raw) || '&nbsp;'}</span>`).join('');
   const isReading = readState.active && readState.cardId === card.id;
+  // 例题题型被关掉时跳过例题：不显示“做本卡例题”，直接给“学完开始做题”
+  const exampleOn = parts.example && engine.cardExampleEnabled(card, s);
   const readBtn = s.readEnabled === false ? '' : `
     <button class="btn ghost sm read-btn ${isReading ? 'reading' : ''}" data-act="toggle-read" title="${isReading ? '停止朗读' : '朗读本卡片'}">
       ${isReading ? '⏸ 停止朗读' : '🔊 朗读本卡'}
@@ -881,11 +887,11 @@ function renderCardView(lv) {
       </article>
       <div class="card-actions">
         ${readBtn}
-        ${parts.example
+        ${exampleOn
           ? `<button class="btn primary" data-act="card-example">做本卡例题 <span class="btn-arrow">→</span></button>`
           : `<button class="btn primary" data-act="card-done">学完，开始做题 <span class="btn-arrow">→</span></button>`}
       </div>
-      ${parts.example ? '<p class="action-hint">建议先做例题巩固，再进入习题</p>' : ''}
+      ${exampleOn ? '<p class="action-hint">建议先做例题巩固，再进入习题</p>' : ''}
       ${s.readEnabled !== false && s.readAuto ? '<p class="action-hint">已开启自动朗读，进入卡片将自动开始</p>' : ''}
     </div>
   `;
@@ -1887,7 +1893,11 @@ function goNext() {
     if (!engine.chapterStudyComplete(state, course, state.levelId, chIdx)) {
       const ch = engine.chapterSections(course, state.levelId)[chIdx];
       const cards = engine.sectionCards(course, state.levelId, ch.id);
-      const card = cards.find((c) => !engine.isCardRead(state, c.id) || !engine.isExampleDone(state, c.id));
+      // 被题型关掉的例题视为跳过，不再找它、不再把用户拉回卡片（否则会打转）
+      const card = cards.find((c) =>
+        !engine.isCardRead(state, c.id) ||
+        (engine.cardExampleEnabled(c, state.settings) && !engine.isExampleDone(state, c.id))
+      );
       if (card) { showCard(card); return; }
       // 卡片和例题都已完成、但仍有本章题没做过：回到第一道未做的题。
       // 否则会直接结章，studiedIds 缺题导致 checkLevelClear 永远不通过。

@@ -442,6 +442,9 @@ button { cursor: pointer; }
 .learn-card-body { line-height: var(--lh-body); font-size: var(--fs-3); color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .learn-card-body .rich-img, .opt-text .rich-img { max-height: min(260px, 42dvh); }
 .card-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+/* 知识点卡片：按钮放大，方便精准点到；正文不可点翻页，避免误触乱跳 */
+.card-actions .btn { min-height: 52px; padding: 14px 30px; font-size: var(--fs-3); }
+.card-actions .btn.sm { min-height: 46px; padding: 12px 22px; font-size: var(--fs-2); }
 .btn-arrow { font-size: 17px; line-height: 1; opacity: .9; }
 .action-hint { margin: 12px 0 0; font-size: var(--fs-1); color: var(--dim); }
 .empty { color: var(--dim); text-align: center; padding: 40px 10px; font-size: var(--fs-3); }

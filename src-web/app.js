@@ -2071,6 +2071,8 @@ function contentNavSide(target, clientX) {
   if (!target || typeof target.closest !== 'function') return 0;
   const contentEl = target.closest('#content');
   if (!contentEl || target.closest(NAV_EXCLUDE)) return 0;
+  // 知识点卡片只读：正文任何位置都不翻页，必须精准点按钮才前进，避免误触乱跳
+  if (ui.view === 'card' || ui.view === 'cards') return 0;
   const rect = contentEl.getBoundingClientRect();
   if (!rect || !rect.width) return 0;
   return clientX < rect.left + rect.width / 2 ? -1 : 1;

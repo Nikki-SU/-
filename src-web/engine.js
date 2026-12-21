@@ -12,11 +12,43 @@ import { shuffleWithSeed, newShuffleSeed } from './shuffle.js';
 export { hasCardExample, parseCardExample };
 import * as store from './fsstore.js';
 
+/** 六种题型开关的合法 key（单选/不定项分开）。顺序即 UI 展示顺序。 */
+export const TYPE_KEYS = ['single', 'multi', 'fill', 'short', 'essay', 'term'];
+export const TYPE_KEYS_DEFAULT = [...TYPE_KEYS];
+
 export const DEFAULT_SETTINGS = {
   apiKey: '',
   apiBase: 'https://api.openai.com/v1',
   model: 'gpt-4o-mini',
+  enabledTypes: [...TYPE_KEYS_DEFAULT], // 题型开关：默认全开；只保留合法 key 的子集，且非空
+  debtTypes: [],                        // 新开题型产生的欠债；还清一种销账移除。默认空=无欠债
 };
+
+/** 题目 → 题型 key。单选/不定项按 subtype 拆成 single/multi，其余直接用 q.type。未知返回 null。 */
+export function typeKeyOf(q) {
+  if (!q) return null;
+  if (q.type === 'choice') return q.subtype === 'multi' ? 'multi' : (q.subtype === 'single' ? 'single' : null);
+  return TYPE_KEYS.includes(q.type) ? q.type : null;
+}
+
+/** 规整 enabledTypes：过滤非法、去重、保序；空集回退为全开（至少开一种）。 */
+export function normalizeEnabledTypes(value) {
+  const arr = Array.isArray(value) ? value : [];
+  const clean = TYPE_KEYS.filter((k) => arr.includes(k));
+  return clean.length ? clean : [...TYPE_KEYS_DEFAULT];
+}
+
+/** 该题是否开启。 */
+export function questionEnabled(q, settings) {
+  const enabled = normalizeEnabledTypes(settings && settings.enabledTypes);
+  const k = typeKeyOf(q);
+  return k ? enabled.includes(k) : false; // 未知题型不进队列，零兜底
+}
+
+/** 只保留开启题型的题。 */
+export function filterByEnabled(questions, settings) {
+  return (questions || []).filter((q) => questionEnabled(q, settings));
+}
 
 /** 判题 AI 专用 prompt：强制指定输出格式，杜绝「得不到分数」；开放/封闭两套规则 */
 export const JUDGE_SYSTEM_PROMPT = `你是「学习系统」的专用阅卷 AI，只负责按给定标准判分。
@@ -507,26 +539,44 @@ export function shuffledExamIds(course, levelId, seed) {
 export function getQueue(state, course, mode = state.current.mode) {
   const qs = levelQuestions(course, state.levelId);
   const ls = state.levelStates[state.levelId];
-  // 章节学习：只做「当前章」的卡片题 + 章末题，做完才解锁下一章
+  let ids;
+  // 还债模式：只刷 state.debt 指定的单一题型，从该级别到当前级别的全部题；不看卡片、不走章节顺序
+  if (mode === 'debt' && state.debt) {
+    const { typeKey, levelId } = state.debt;
+    const targetLevel = levelId || state.levelId;
+    const lvQs = levelQuestions(course, targetLevel);
+    ids = lvQs.filter((q) => typeKeyOf(q) === typeKey).map((q) => q.id);
+    const studied = new Set(state.levelStates[targetLevel]?.studiedIds || []);
+    const wrong = new Set(state.levelStates[targetLevel]?.wrongIds || []);
+    ids = ids.filter((id) => !studied.has(id) || wrong.has(id));
+    return ids;
+  }
+  // 章节学习
   if (mode === 'study') {
     const chIdx = currentChapterIndex(state, course, state.levelId);
-    return chapterQuestions(course, state.levelId, chIdx).map((q) => q.id);
+    ids = chapterQuestions(course, state.levelId, chIdx).map((q) => q.id);
   }
-  // 本章错题回顾：从错题库里按内容取属于当前章的错题（不再单独记账）
-  if (mode === 'chapterReview') {
+  // 本章错题回顾
+  else if (mode === 'chapterReview') {
     const chIdx = currentChapterIndex(state, course, state.levelId);
     const inChapter = new Set(chapterQuestions(course, state.levelId, chIdx).map((q) => q.id));
-    return (ls?.wrongIds || []).filter((id) => inChapter.has(id));
+    ids = (ls?.wrongIds || []).filter((id) => inChapter.has(id));
   }
-  // 全书综合总习题：期中 → 期末 → 全书补漏
-  if (mode === 'comprehensive') return consolidationQuestions(course, state.levelId).map((q) => q.id);
-  // 大检测：本级例题+习题，按种子打乱（不带卡片，与首次对错无关）
-  if (mode === 'grand') return shuffledExamIds(course, state.levelId, state.examSeed || 1);
-  // 终极检测：三级所有例题+习题，按种子打乱
-  if (mode === 'final') return shuffledExamIds(course, null, state.examSeed || 1);
-  // 大检测错题本 / 全书错题本：当前积累的错题
-  if (mode === 'grandWrong' || mode === 'wrong' || mode === 'finalWrong') return [...(ls?.wrongIds || [])];
-  return [...(ls?.wrongIds || [])];
+  // 全书综合
+  else if (mode === 'comprehensive') ids = consolidationQuestions(course, state.levelId).map((q) => q.id);
+  // 大检测
+  else if (mode === 'grand') ids = shuffledExamIds(course, state.levelId, state.examSeed || 1);
+  // 终极检测
+  else if (mode === 'final') ids = shuffledExamIds(course, null, state.examSeed || 1);
+  // 错题本
+  else ids = [...(ls?.wrongIds || [])];
+
+  // 统一出口：按开启题型过滤；例题等找不到 q 的不过滤，交上层
+  const byId = new Map(qs.map((q) => [q.id, q]));
+  return ids.filter((id) => {
+    const q = byId.get(id);
+    return q ? questionEnabled(q, state.settings) : true;
+  });
 }
 
 export function canAccessLevel(state, course, levelId) {
@@ -895,9 +945,12 @@ export function checkLevelClear(state, course, levelId = state.levelId) {
   const lv = course.levels.find((l) => l.id === levelId);
   const ls = state.levelStates[levelId] ? ensureLevelArrays(state.levelStates[levelId]) : null;
   if (!lv || !ls) return { cleared: false, studied: false, wrongCleared: false, grand: false };
-  const all = lv.questions.map((q) => q.id);
+  // 只按「当前开启题型」判定通关；关掉的题型不参与（记录仍保留）。
+  const enabledQs = filterByEnabled(lv.questions, state.settings);
+  const all = enabledQs.map((q) => q.id);
+  const enabledIds = new Set(all);
   const studied = all.length > 0 && all.every((id) => ls.studiedIds.includes(id));
-  const wrongCleared = ls.wrongIds.length === 0;
+  const wrongCleared = (ls.wrongIds || []).every((id) => !enabledIds.has(id));
   const grand = ls.grandDone && ls.grandWrongCleared;
   const chapters = chaptersAllDone(state, course, levelId);
   const comprehensive = isComprehensiveDone(state, course, levelId);
@@ -969,4 +1022,99 @@ export function resetFinalOnly(state) {
   state.wrongExit = null;
   saveState(state);
   return state;
+}
+
+
+/* ---------------- 题型开关：按题型还债 ---------------- */
+
+const TYPE_KEY_LABEL = { single: '单选', multi: '不定项', fill: '填空', short: '简答', essay: '论述', term: '名词解释' };
+export function typeKeyLabel(k) { return TYPE_KEY_LABEL[k] || k; }
+
+/**
+ * 欠债：只算 settings.debtTypes 里明确标记「新开」的题型（还清一种就销账移除）。
+ * 没有 debtTypes（老存档/默认全开）→ 无欠债，正常学习，不误伤。
+ */
+export function computeDebt(state, course, settings = state.settings) {
+  const VALID = TYPE_KEYS;
+  const enabled = Array.isArray(settings && settings.debtTypes)
+    ? VALID.filter((k) => settings.debtTypes.includes(k)) : [];
+  if (!enabled.length) return [];
+  const curIdx = course.levels.findIndex((l) => l.id === state.levelId);
+  const upto = curIdx < 0 ? course.levels.length - 1 : curIdx;
+  const report = [];
+  for (let li = 0; li <= upto; li++) {
+    const lv = course.levels[li];
+    const ls = ensureLevelArrays(state.levelStates[lv.id]);
+    if (!ls) continue;
+    const studied = new Set(ls.studiedIds || []);
+    const wrong = new Set(ls.wrongIds || []);
+    for (const typeKey of enabled) {
+      const qs = lv.questions.filter((q) => typeKeyOf(q) === typeKey);
+      if (!qs.length) continue;
+      const missing = qs.filter((q) => !studied.has(q.id)).length;
+      const wrongN = qs.filter((q) => wrong.has(q.id)).length;
+      if (missing > 0 || wrongN > 0) {
+        report.push({ levelId: lv.id, levelName: lv.name, levelIndex: li,
+          typeKey, typeName: TYPE_KEY_LABEL[typeKey] || typeKey,
+          missing, wrong: wrongN, total: qs.length });
+      }
+    }
+  }
+  return report;
+}
+
+/** 还债入口：取最低级别、第一个欠债题型，进入只刷该题型的状态。 */
+export function startDebt(state, course, settings = state.settings) {
+  const debt = computeDebt(state, course, settings);
+  if (!debt.length) return null;
+  const target = debt[0];
+  state.debt = {
+    typeKey: target.typeKey, levelId: target.levelId,
+    originLevelId: state.levelId,
+    originMode: state.current ? state.current.mode : 'study',
+  };
+  state.levelId = target.levelId;
+  state.current = { mode: 'debt', qid: null, index: 0, chapterIdx: 0 };
+  saveState(state);
+  return target;
+}
+
+/** 推进还债：补到 origin 级别为止；还清则销账、回原级别原模式。 */
+export function advanceDebt(state, course) {
+  if (!state.debt) return { done: true, next: null };
+  const { typeKey, originLevelId, originMode } = state.debt;
+  const curIdx = course.levels.findIndex((l) => l.id === state.levelId);
+  const originIdx = course.levels.findIndex((l) => l.id === originLevelId);
+  const limit = originIdx < 0 ? course.levels.length - 1 : originIdx;
+  let nextLevel = null;
+  for (let li = curIdx + 1; li <= limit; li++) {
+    const lv = course.levels[li];
+    const ls = ensureLevelArrays(state.levelStates[lv.id]);
+    const studied = new Set(ls.studiedIds || []);
+    const wrong = new Set(ls.wrongIds || []);
+    const qs = lv.questions.filter((q) => typeKeyOf(q) === typeKey);
+    if (qs.some((q) => !studied.has(q.id) || wrong.has(q.id))) { nextLevel = lv; break; }
+  }
+  if (nextLevel) {
+    state.levelId = nextLevel.id;
+    state.debt.levelId = nextLevel.id;
+    state.current = { mode: 'debt', qid: null, index: 0, chapterIdx: 0 };
+    saveState(state);
+    return { done: false, next: nextLevel };
+  }
+  if (Array.isArray(state.settings.debtTypes)) {
+    state.settings.debtTypes = state.settings.debtTypes.filter((k) => k !== typeKey);
+  }
+  state.levelId = originLevelId;
+  state.current = { mode: originMode, qid: null, index: 0, chapterIdx: 0 };
+  delete state.debt;
+  saveState(state);
+  for (const lv of course.levels) checkLevelClear(state, course, lv.id);
+  return { done: true, next: null, clearedType: typeKey };
+}
+
+/** 题型开关变化后：重算所有级别通关。 */
+export function recomputeAllClears(state, course) {
+  for (const lv of course.levels) checkLevelClear(state, course, lv.id);
+  return state.levelStates;
 }

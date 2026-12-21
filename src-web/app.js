@@ -829,7 +829,9 @@ function renderMain(lv, q) {
 }
 
 function renderWrongEmpty() {
-  return `<div class="study-view center-view"><div class="big-icon ok">✓</div><h2>错题库已清空</h2></div>`;
+  return `<div class="study-view center-view"><div class="big-icon ok">✓</div><h2>错题库已清空</h2>
+    <button class="btn primary lg" data-act="resume-flow">继续学习 <span class="btn-arrow">→</span></button>
+  </div>`;
 }
 
 /** 把卡片正文拆成「图文+例子」与「可作答的讲解例题」两段 */
@@ -920,7 +922,13 @@ function renderCardsView(lv) {
 /** 习题 / 章末 / 综合 / 大检测 / 错题：一次只显示一道真实内容 */
 function renderQuestionView(lv, q) {
   if (!q) {
-    return `<div class="empty big"><div class="empty-icon">✓</div><h2>本级没有可作答的题目</h2><p>请返回学习流程，或切换其它课程。</p></div>`;
+    // 空内容不再是一句死胡同：给出明确的“跳过并继续”出口，保证一定能往下走。
+    return `<div class="study-view center-view">
+      <div class="big-icon ok">✓</div>
+      <h2>这一节没有可作答的题目</h2>
+      <p class="dim">可能是内容为空，或当前题型开关关闭了本节的题型。</p>
+      <button class="btn primary lg" data-act="skip-empty">跳过并继续 <span class="btn-arrow">→</span></button>
+    </div>`;
   }
   const attempt = state.attempts[q.id];
   // 错题库/大检测等重做场景永远可作答：即时改对过的题仍留在错题库，
@@ -1523,8 +1531,12 @@ function finishCardLearn(card) {
     const cards = engine.sectionCards(course, state.levelId, engine.chapterSections(course, state.levelId)[chIdx].id);
     const idx = cards.findIndex((c) => c.id === card.id);
     if (cards[idx + 1]) { showCard(cards[idx + 1]); return; }
-    state.current.qid = null;
-    ui.view = 'question'; render(); return;
+    // 本章卡片看完但本卡没挂题：先找本章可作答的习题（按开启题型过滤），
+    // 若整章无题（空章/题被关掉）则直接结章推进，绝不落到空题视图卡死。
+    const nextQ = engine.filterByEnabled(engine.chapterQuestions(course, state.levelId, chIdx), state.settings)[0];
+    if (nextQ) { goToQuestion(nextQ.id); return; }
+    enterChapterReviewOrComplete(chIdx);
+    return;
   }
   ui.cardId = card.id;
   ui.sectionId = firstQ.sectionId || card.sectionId;
@@ -1550,21 +1562,9 @@ function completeChapterAndAdvance(chIdx) {
   // 离开回顾态，避免流程条仍停留在被回顾的旧章节
   ui.reviewMode = false; ui.reviewChapterIdx = null;
   ui.exampleQ = null; ui.feedback = null;
-  const chs = engine.chapterSections(course, state.levelId);
-  const nextIdx = chIdx + 1;
-  if (nextIdx < chs.length) {
-    state.current.chapterIdx = nextIdx;
-    engine.switchMode(state, 'study');
-    const cards = engine.sectionCards(course, state.levelId, chs[nextIdx].id);
-    // 进入下一章第一张"未学"卡片；若都已学过则取第一张，保证一定往下走
-    const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
-    if (card) { showCard(card); return; }
-    state.current.qid = engine.chapterQuestions(course, state.levelId, nextIdx)[0]?.id || null;
-    rerollOptions();
-    ui.view = 'question'; render(); return;
-  }
-  // 所有章节走完，直接进入综合题，不停手点关口
-  enterComprehensive();
+  // 逐章推进：跳过空章（无卡片且无开启题型习题），直到找到有内容的章；全空则进综合。
+  // 杜绝"下一章是空的 → qid=null → 空题视图 → 卡死"的死胡同。
+  advanceToNextChapter(chIdx);
 }
 
 /** 直接进入综合总习题（不经过手点 gate） */
@@ -1693,6 +1693,46 @@ function exitReview() {
   showToast('已返回学习流程');
 }
 
+/** 该章在「当前开启题型」下是否有可学内容（卡片或题）。空目录/题被关掉都算空章。 */
+function chapterHasContent(lv, chIdx) {
+  const chs = engine.chapterSections(course, lv.id);
+  const ch = chs[chIdx];
+  if (!ch) return false;
+  const cards = engine.sectionCards(course, lv.id, ch.id);
+  const qs = engine.filterByEnabled(engine.chapterQuestions(course, lv.id, chIdx), state.settings);
+  return cards.length > 0 || qs.length > 0;
+}
+
+/** 进入某章学习：有未读卡片先看卡片，否则进第一道开启题型的题。返回是否成功进入。 */
+function enterChapterStudy(lv, chIdx) {
+  const chs = engine.chapterSections(course, lv.id);
+  const ch = chs[chIdx];
+  const cards = ch ? engine.sectionCards(course, lv.id, ch.id) : [];
+  const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
+  if (card) { showCard(card); return true; }
+  const q = engine.filterByEnabled(engine.chapterQuestions(course, lv.id, chIdx), state.settings)[0];
+  if (q) { goToQuestion(q.id); return true; }
+  return false; // 真正的空章
+}
+
+/** 从 chIdx 之后找下一个非空章进入；跳过并把空章直接标记完成；全空则进综合。 */
+function advanceToNextChapter(chIdx) {
+  const lv = currentLevel();
+  const chs = engine.chapterSections(course, lv.id);
+  for (let i = chIdx + 1; i < chs.length; i++) {
+    if (!chapterHasContent(lv, i)) {
+      engine.markChapterDone(state, course, i); // 空章顺手完成，保证解锁链不断
+      continue;
+    }
+    state.current.chapterIdx = i;
+    engine.switchMode(state, 'study');
+    enterChapterStudy(lv, i);
+    return;
+  }
+  // 所有章走完（或全是空章）→ 直接进入综合题
+  enterComprehensive();
+}
+
 function resumeFlow() {
   const lv = course.levels.find((l) => l.id === state.levelId);
   ui.reviewMode = false; ui.reviewChapterIdx = null; ui.feedback = null;
@@ -1712,12 +1752,12 @@ function resumeFlow() {
   if (chIdx < chs.length && !engine.isChapterDone(state, course, lv.id, chIdx)) {
     state.current.chapterIdx = chIdx;
     engine.switchMode(state, 'study');
-    const cards = engine.sectionCards(course, lv.id, chs[chIdx].id);
-    const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
-    if (card) { showCard(card); return; }
-    state.current.qid = engine.chapterQuestions(course, lv.id, chIdx)[0]?.id || null;
-    rerollOptions();
-    ui.view = 'question'; render(); return;
+    if (!chapterHasContent(lv, chIdx)) {
+      // 当前章是空章：直接完成并从后面找有内容的章，绝不落到空题视图卡死
+      completeChapterAndAdvance(chIdx); return;
+    }
+    enterChapterStudy(lv, chIdx);
+    return;
   }
   if (!engine.isComprehensiveDone(state, course, lv.id)) { enterComprehensive(); return; }
   const ls = state.levelStates[lv.id];
@@ -1750,7 +1790,11 @@ function goNext() {
     exitReview(); return;
   }
   const q = currentQ();
-  if (!q) return;
+  if (!q) {
+    // 空题视图（空章 / 题被题型开关关掉）时“下一章”也必须能推进，
+    // 否则用户会卡在一句“没有可作答的题目”上，既不能前进也退不出去。
+    resumeFlow(); return;
+  }
   const mode = state.current.mode;
 
   // 还债模式：只刷单一题型，队列空则该级别该题型还清 → 推进到下一欠债级别或回原进度
@@ -2225,9 +2269,8 @@ root.addEventListener('click', (e) => {
     } else {
       const sec = lv.sections.find((s) => s.type === 'overview' || s.type === 'logic') || lv.sections[0];
       ui.sectionId = sec ? sec.id : null;
-      ui.view = 'question';
-      state.current.qid = lv.questions[0]?.id || null;
-      rerollOptions();
+      // 无卡片：交给 resumeFlow 走完整流程（空章会自动跳过，不会落到空题视图）
+      resumeFlow(); return;
     }
     render();
     return;
@@ -2240,6 +2283,18 @@ root.addEventListener('click', (e) => {
   }
 
   if (act === 'resume-flow') { resumeFlow(); return; }
+
+  if (act === 'skip-empty') {
+    // 空内容跳过：把卡住的当前章按“已完成”处理，再推进到下一处有内容的环节。
+    const lv = currentLevel();
+    const chIdx = engine.currentChapterIndex(state, course, lv.id);
+    if (state.current.mode === 'study' && chIdx >= 0 && chIdx < engine.chapterSections(course, lv.id).length) {
+      completeChapterAndAdvance(chIdx);
+    } else {
+      resumeFlow();
+    }
+    return;
+  }
 
   if (act === 'toggle-chapters') { ui.chapterExpanded = !ui.chapterExpanded; render(); return; }
   if (act === 'expand-chapters') { ui.chapterExpanded = true; render(); return; }
@@ -2293,27 +2348,34 @@ root.addEventListener('click', (e) => {
       ui.feedback = null; ui.exampleQ = null;
       const ch = engine.chapterSections(course, lv.id)[idx];
       const card = engine.sectionCards(course, lv.id, ch.id)[0];
+      const revQ = engine.filterByEnabled(engine.chapterQuestions(course, lv.id, idx), state.settings)[0];
       if (card) {
         ui.cardId = card.id; ui.sectionId = card.sectionId;
         ui.cardStep = 'learn'; ui.view = 'card';
         syncActive(null, card.id);
-      } else {
-        state.current.qid = engine.chapterQuestions(course, lv.id, idx)[0]?.id || null;
+      } else if (revQ) {
+        state.current.qid = revQ.id;
         rerollOptions();
         ui.view = 'question';
-        syncActive(state.current.qid, null);
+        syncActive(revQ.id, null);
+      } else {
+        // 空章无可回顾内容：退回学习流程，不落到空题视图
+        ui.reviewMode = false; ui.reviewChapterIdx = null;
+        showToast('本章没有可回顾的内容', 'warn'); resumeFlow(); return;
       }
       showToast('正在回顾已完成的章节（不影响进度）');
       render(); return;
     }
+    // 未完成章：空章（无卡片且无开启题型习题）直接标记完成并推进，不停在空题视图
+    if (!chapterHasContent(lv, idx)) {
+      engine.markChapterDone(state, course, idx);
+      showToast('本章没有可学习内容，已跳过');
+      advanceToNextChapter(idx); return;
+    }
     ui.reviewMode = false; ui.reviewChapterIdx = null;
     state.current.chapterIdx = idx;
     engine.switchMode(state, 'study');
-    const ch = engine.chapterSections(course, lv.id)[idx];
-    const cards = engine.sectionCards(course, lv.id, ch.id);
-    const card = cards.find((c) => !engine.isCardRead(state, c.id)) || cards[0];
-    if (card) showCard(card);
-    else { state.current.qid = engine.chapterQuestions(course, lv.id, idx)[0]?.id || null; ui.view = 'question'; render(); }
+    enterChapterStudy(lv, idx);
     return;
   }
 
@@ -2382,8 +2444,10 @@ root.addEventListener('click', (e) => {
     if (ui.sectionId) engine.markCardsRead(state, ui.sectionId);
     engine.switchMode(state, 'study');
     const lv = course.levels.find((l) => l.id === state.levelId);
-    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
-    state.current.qid = firstQ ? firstQ.id : null;
+    const enabled = engine.filterByEnabled(lv.questions, state.settings);
+    const firstQ = enabled.find((q) => q.sectionId === ui.sectionId) || enabled[0];
+    if (!firstQ) { resumeFlow(); return; } // 本节/本级无开启题型的题：按流程推进，不停手
+    state.current.qid = firstQ.id;
     rerollOptions();
     ui.view = 'question';
     ui.feedback = null;
@@ -2400,8 +2464,10 @@ root.addEventListener('click', (e) => {
       showToast('先学完本节知识卡片，再开始做题', 'warn');
       return;
     }
-    const firstQ = lv.questions.find((q) => q.sectionId === ui.sectionId) || lv.questions[0];
-    state.current.qid = firstQ ? firstQ.id : null;
+    const enabled = engine.filterByEnabled(lv.questions, state.settings);
+    const firstQ = enabled.find((q) => q.sectionId === ui.sectionId) || enabled[0];
+    if (!firstQ) { resumeFlow(); return; } // 无开启题型的题：按流程推进，不停在空题视图
+    state.current.qid = firstQ.id;
     rerollOptions();
     ui.view = 'question';
     ui.feedback = null;

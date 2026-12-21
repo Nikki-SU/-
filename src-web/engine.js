@@ -212,9 +212,11 @@ export function chapterStudyComplete(state, course, levelId, chIdx) {
   const cardsOk = cards.every((c) =>
     (ls.readCardIds || []).includes(c.id) && (!hasCardExample(c) || (ls.exampleDone || []).includes(c.id))
   );
-  const qs = chapterQuestions(course, levelId, chIdx);
+  // 只按开启题型判定：关掉的题型不进流程，也不该卡住本章完成。
+  // 空章（没有任何可学内容）视为"无题可做"直接满足——否则用户会被永久锁死在空章。
+  const qs = filterByEnabled(chapterQuestions(course, levelId, chIdx), state.settings);
   const studied = ls.studiedIds || [];
-  const qsOk = qs.length > 0 && qs.every((q) => studied.includes(q.id));
+  const qsOk = qs.every((q) => studied.includes(q.id));
   return cardsOk && qsOk;
 }
 
@@ -254,9 +256,10 @@ export function repairChapterCompletion(state, course, levelId, chIdx) {
   const ls = state.levelStates[levelId];
   const ch = chapterSections(course, levelId)[chIdx];
   if (!ls || !ch || isChapterDone(state, course, levelId, chIdx)) return false;
-  const qs = chapterQuestions(course, levelId, chIdx);
+  // 与 chapterStudyComplete 一致：只按开启题型判定；空章视为已完成，不锁死解锁链。
+  const qs = filterByEnabled(chapterQuestions(course, levelId, chIdx), state.settings);
   const studied = ls.studiedIds || [];
-  const allQsDone = qs.length > 0 && qs.every((q) => studied.includes(q.id));
+  const allQsDone = qs.every((q) => studied.includes(q.id));
   if (!allQsDone || !chapterReviewCleared(state, course, levelId, chIdx)) return false;
   const prevLevel = state.levelId;
   state.levelId = levelId;

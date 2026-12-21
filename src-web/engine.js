@@ -136,7 +136,7 @@ export function comprehensiveQuestions(course, levelId) {
 }
 
 export function isComprehensiveDone(state, course, levelId = state.levelId) {
-  const qs = consolidationQuestions(course, levelId);
+  const qs = consolidationQuestions(course, levelId, state.settings);
   if (!qs.length) return true; // 没有综合题则此步自动满足
   const ls = state.levelStates[levelId];
   const studied = (ls?.studiedIds || []);
@@ -284,12 +284,12 @@ export function chaptersAllDone(state, course, levelId = state.levelId) {
 }
 
 /** 全书综合（期中→期末）之外的补漏题，并入综合总习题环节 */
-export function consolidationQuestions(course, levelId) {
+export function consolidationQuestions(course, levelId, settings = null) {
   const comps = comprehensiveQuestions(course, levelId);
   const lv = course.levels.find((l) => l.id === levelId);
-  if (!lv) return comps;
+  if (!lv) return settings ? filterByEnabled(comps, settings) : comps;
   const extra = lv.questions.filter((q) => q.sectionType === 'other');
-  return [...comps, ...extra];
+  return settings ? filterByEnabled([...comps, ...extra], settings) : [...comps, ...extra];
 }
 
 /* ---------------- 卡片例题：把讲解例题变成可作答的题 ---------------- */
@@ -525,21 +525,28 @@ export function levelQuestions(course, levelId) {
  * - levelId 给定 → 本级；不给定 → 三级全部（终极检测）。
  * 例题 id 形如 <cardId>-example，和正式题同构，findQuestion 能查到。
  */
-export function examQuestionIds(course, levelId = null) {
+export function examQuestionIds(course, levelId = null, settings = null) {
   const levels = levelId ? course.levels.filter((l) => l.id === levelId) : course.levels;
   const ids = [];
   for (const lv of levels) {
+    // 例题按题型开关过滤：若单选/不定项都关掉，例题也不进检测池
     for (const card of lv.cards) {
-      if (hasCardExample(card)) ids.push(`${card.id}-example`);
+      if (hasCardExample(card)) {
+        const ex = parseCardExample(card);
+        if (!settings || !ex || questionEnabled({ type: 'choice', subtype: ex.subtype }, settings)) {
+          ids.push(`${card.id}-example`);
+        }
+      }
     }
-    for (const q of lv.questions) ids.push(q.id);
+    const qs = settings ? filterByEnabled(lv.questions, settings) : lv.questions;
+    for (const q of qs) ids.push(q.id);
   }
   return ids;
 }
 
 /** 按种子打乱题号列表（大检测/终极检测每次进入都换种子，防止记住顺序等于记住答案） */
-export function shuffledExamIds(course, levelId, seed) {
-  return shuffleWithSeed(examQuestionIds(course, levelId), seed);
+export function shuffledExamIds(course, levelId, seed, settings = null) {
+  return shuffleWithSeed(examQuestionIds(course, levelId, settings), seed);
 }
 
 export function getQueue(state, course, mode = state.current.mode) {
@@ -569,11 +576,11 @@ export function getQueue(state, course, mode = state.current.mode) {
     ids = (ls?.wrongIds || []).filter((id) => inChapter.has(id));
   }
   // 全书综合
-  else if (mode === 'comprehensive') ids = consolidationQuestions(course, state.levelId).map((q) => q.id);
+  else if (mode === 'comprehensive') ids = consolidationQuestions(course, state.levelId, state.settings).map((q) => q.id);
   // 大检测
-  else if (mode === 'grand') ids = shuffledExamIds(course, state.levelId, state.examSeed || 1);
+  else if (mode === 'grand') ids = shuffledExamIds(course, state.levelId, state.examSeed || 1, state.settings);
   // 终极检测
-  else if (mode === 'final') ids = shuffledExamIds(course, null, state.examSeed || 1);
+  else if (mode === 'final') ids = shuffledExamIds(course, null, state.examSeed || 1, state.settings);
   // 错题本
   else ids = [...(ls?.wrongIds || [])];
 
@@ -636,7 +643,7 @@ export function markGrandStarted(state, course) {
   ls.wrongIds = [];
   state.examSeed = newShuffleSeed();
   if (course) {
-    const ids = new Set(examQuestionIds(course, state.levelId));
+    const ids = new Set(examQuestionIds(course, state.levelId, state.settings));
     for (const qid of Object.keys(state.attempts)) {
       if (ids.has(qid)) delete state.attempts[qid];
     }
@@ -915,7 +922,7 @@ export function commitAnswer(state, course, qid, answer, evaluation, review = fa
 /** 大检测题全部过完：只标记「作答完成」，错题本要单独清空 */
 export function markGrandQueueDone(state, course) {
   const ls = ensureLevelArrays(state.levelStates[state.levelId]);
-  const all = examQuestionIds(course, state.levelId);
+  const all = examQuestionIds(course, state.levelId, state.settings);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   if (allDone && chaptersAllDone(state, course) && isComprehensiveDone(state, course)) {
     ls.grandDone = true;
@@ -991,7 +998,7 @@ export function markFinalStarted(state, course) {
   state.final.cleared = false;
   state.final.wrongIds = [];
   state.examSeed = newShuffleSeed();
-  const ids = new Set(examQuestionIds(course, null));
+  const ids = new Set(examQuestionIds(course, null, state.settings));
   for (const qid of Object.keys(state.attempts)) {
     if (ids.has(qid)) delete state.attempts[qid];
   }
@@ -1001,7 +1008,7 @@ export function markFinalStarted(state, course) {
 
 /** 终极检测全部题目作答完成 */
 export function markFinalQueueDone(state, course) {
-  const all = examQuestionIds(course, null);
+  const all = examQuestionIds(course, null, state.settings);
   const allDone = all.every((id) => state.attempts[id] && state.attempts[id].count > 0);
   state.final.done = allDone;
   saveState(state);

@@ -425,7 +425,7 @@ function loadMarkdown(md, key, saved) {
   const firstCard = (ch && engine.sectionCards(course, first.id, ch.id)[0]) || engine.firstLevelCard(course, first.id);
   ui.cardId = firstCard ? firstCard.id : null;
   ui.sectionId = firstCard ? firstCard.sectionId : (first.sections[0]?.id || null);
-  const firstQ = engine.chapterQuestions(course, first.id, chIdx)[0];
+  const firstQ = engine.filterByEnabled(engine.chapterQuestions(course, first.id, chIdx), state.settings)[0];
   state.current.qid = firstQ ? firstQ.id : null;
   if (!firstCard) ui.view = 'cards';
   // 初始停在卡片视图，流程条当前小节点也应指向卡片
@@ -480,13 +480,14 @@ function buildFlow() {
         id: `card:${card.id}`, kind: 'card', cardId: card.id,
         color: cardColor(card.id), chapterIdx: ci,
       });
-      if (engine.hasCardExample(card)) {
+      const ex = engine.hasCardExample(card) ? engine.parseCardExample(card) : null;
+      if (ex && engine.questionEnabled({ type: 'choice', subtype: ex.subtype }, state.settings)) {
         subs.push({
           id: `example:${card.id}`, kind: 'example', cardId: card.id,
           qid: `${card.id}-example`, color: exampleColor(card.id), chapterIdx: ci,
         });
       }
-      engine.cardQuestions(course, card.id).forEach((q) => {
+      engine.filterByEnabled(engine.cardQuestions(course, card.id), state.settings).forEach((q) => {
         subs.push({
           id: `q:${q.id}`, kind: 'question', qid: q.id,
           color: attemptColor(q.id), chapterIdx: ci,
@@ -494,9 +495,11 @@ function buildFlow() {
       });
       stages.push({ id: `stage:${card.id}`, kind: 'card', chapterIdx: ci, subs, color: groupColor(subs.map((s) => s.color)) });
     });
-    // 章末测试：菱形小节点自成一组，落在章序列末尾
+    // 章末测试：菱形小节点自成一组，落在章序列末尾（同样按开启题型过滤）
     const scope = engine.chapterScopeIds(course, lv.id, ci);
-    const endQs = scope && scope.endId ? lv.questions.filter((q) => q.sectionId === scope.endId) : [];
+    const endQs = scope && scope.endId
+      ? engine.filterByEnabled(lv.questions.filter((q) => q.sectionId === scope.endId), state.settings)
+      : [];
     if (endQs.length) {
       const subs = endQs.map((q) => ({
         id: `q:${q.id}`, kind: 'chapterEnd', qid: q.id,
@@ -548,6 +551,9 @@ function enforceDebtGate() {
   if (!debt.length) return false;
   const target = engine.startDebt(state, course, effectiveSettings());
   if (target) {
+    // startDebt 把 qid 置空；必须把欠债队列第一题填回去，否则会落到空题视图卡死
+    const qids = engine.getQueue(state, course, 'debt');
+    state.current.qid = qids[0] || null;
     ui.view = 'question'; ui.feedback = null; ui.answerDraft = ''; ui.selected = [];
     ui.debtNotice = true;
     return true;
@@ -558,7 +564,6 @@ function enforceDebtGate() {
 /** 题型欠债提示条：有欠债就显示（强制，无"知道了"跳过——债务只能靠还清消除）。 */
 function renderDebtNotice() {
   if (!state || !course) return '';
-  if (state.current && state.current.mode === 'debt') return '';
   const debt = engine.computeDebt(state, course, effectiveSettings());
   if (!debt.length) return '';
   const byType = {};
@@ -569,9 +574,10 @@ function renderDebtNotice() {
   }
   const parts = Object.values(byType)
     .map((x) => `${x.name}（${x.lv}起 差${x.missing}题${x.wrong ? '·错' + x.wrong : ''}）`).join('、');
+  const inDebt = state.current && state.current.mode === 'debt';
   return `<div class="debt-notice" role="alert">
-    <span><b>必须先补题型欠债</b>：${escapeHtml(parts)} · 补完才能继续学习</span>
-    <button class="btn primary sm" data-act="start-debt">去补</button>
+    <span><b>${inDebt ? '正在补题型欠债' : '必须先补题型欠债'}</b>：${escapeHtml(parts)} · 补完才能继续学习</span>
+    ${inDebt ? '' : '<button class="btn primary sm" data-act="start-debt">去补</button>'}
   </div>`;
 }
 
@@ -581,20 +587,28 @@ function render() {
     root.innerHTML = renderWelcome();
     return;
   }
+  // 旧存档兜底：若当前题的题型已被关闭，不再显示它（交给空题视图的“跳过并继续”推进）
+  if (state && state.current && state.current.qid && course) {
+    const cur = findQuestion(course, state.current.qid);
+    if (cur && !engine.questionEnabled(cur, state.settings)) state.current.qid = null;
+  }
   // 朗读同步：离开卡片 / 换卡即停止（跳过不续读）
   syncReadingBeforeRender();
   // 欠债是状态机硬门禁：任何渲染前都检查，非 debt 模式有欠债就强制进入还债
   if (enforceDebtGate()) { /* 已切到 debt 模式，下方按新状态渲染 */ }
   const lv = currentLevel();
   const q = currentQuestion();
-  const total = lv.questions.length;
-  const done = lv.questions.filter((x) => state.attempts[x.id] && state.attempts[x.id].count > 0).length;
+  // 进度条必须与题型开关同步：只统计开启题型的题，关掉题型立刻从分母里消失
+  const enabledQs = engine.filterByEnabled(lv.questions, state.settings);
+  const total = enabledQs.length;
+  const done = enabledQs.filter((x) => state.attempts[x.id] && state.attempts[x.id].count > 0).length;
   const pct = total ? Math.round((done / total) * 100) : 0;
   root.innerHTML = `
     <style>
     .type-toggles{display:flex;flex-wrap:wrap;gap:8px 14px;margin-bottom:8px}
     .type-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-2);cursor:pointer}
     .type-toggle input{accent-color:var(--accent,#d97757);width:15px;height:15px}
+    .type-count{font-style:normal;font-size:.85em;opacity:.6;margin-left:2px}
     .debt-notice{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;max-width:820px;margin:0 auto 16px;padding:10px 14px;border:1px solid #f0d59a;border-radius:var(--r-md);background:#fff9e8;color:#8a5a00;font-size:var(--fs-2);line-height:1.5}
     .debt-notice .btn{flex:none}
     .read-line{display:block;border-radius:6px;padding:1px 5px;margin:0 -5px;transition:background .18s ease,box-shadow .18s ease}
@@ -1121,7 +1135,7 @@ function renderGateView(lv) {
     </div></div>`;
   }
   if (ui.gate === 'comprehensive') {
-    const count = engine.consolidationQuestions(course, lv.id).length;
+    const count = engine.consolidationQuestions(course, lv.id, state.settings).length;
     return `<div class="study-view gate-view"><div class="gate-card">
       <h2>综合总习题</h2>
       <button class="btn primary lg" data-act="gate-comprehensive">开始 · ${count} 题</button>
@@ -1231,6 +1245,21 @@ function modelOptions(providerId, currentModel) {
     + `<option value="${CUSTOM_MODEL}" ${inList ? '' : 'selected'}>自定义</option>`;
 }
 
+/** 统计本课程各题型题数，用于在设置里直观展示题型开关会筛掉多少题 */
+function courseTypeCounts() {
+  const counts = {};
+  for (const k of engine.TYPE_KEYS) counts[k] = 0;
+  if (course) {
+    for (const lv of course.levels) {
+      for (const q of lv.questions) {
+        const k = engine.typeKeyOf(q);
+        if (k) counts[k]++;
+      }
+    }
+  }
+  return counts;
+}
+
 function renderSettings() {
   const s = effectiveSettings();
   const provider = detectProvider(s);
@@ -1247,12 +1276,15 @@ function renderSettings() {
           <div class="settings-levels">${levelButtons}</div>
         </div>
         <div class="settings-block">
-          <div class="settings-label">题型开关（只做开启的题型；关掉的题型记录保留但不再要求）</div>
-          <div class="type-toggles">${engine.TYPE_KEYS.map((k) => {
-            const on = (s.enabledTypes || engine.TYPE_KEYS_DEFAULT).includes(k);
-            return `<label class="type-toggle"><input type="checkbox" data-type-key="${k}" ${on ? 'checked' : ''}><span>${engine.typeKeyLabel(k)}</span></label>`;
-          }).join('')}</div>
-          <div class="settings-hint">至少保留一种题型。新开题型会要求从初级补到当前级别（只刷该题型，不看卡片）。</div>
+          <div class="settings-label">题型开关（只做开启的题型；关掉的题型不计入进度、不进流程，记录保留）</div>
+          <div class="type-toggles">${(() => {
+            const counts = courseTypeCounts();
+            return engine.TYPE_KEYS.map((k) => {
+              const on = (s.enabledTypes || engine.TYPE_KEYS_DEFAULT).includes(k);
+              return `<label class="type-toggle"><input type="checkbox" data-type-key="${k}" ${on ? 'checked' : ''}><span>${engine.typeKeyLabel(k)} <em class="type-count">${counts[k]}</em></span></label>`;
+            }).join('');
+          })()}</div>
+          <div class="settings-hint">括号内为本课程该题型题数（0 表示本课程无此题型）。至少保留一种，保存后立即按新题型筛题；新开题型会要求从初级补到当前级别（只刷该题型，不看卡片）。</div>
         </div>
         <div class="settings-block">
           <div class="settings-label">朗读（知识点卡片）</div>
@@ -1396,7 +1428,7 @@ function chapterIndexForSection(lv, sectionId) {
 function reviewQueue() {
   if (!ui.reviewMode || ui.reviewChapterIdx == null) return null;
   const lv = course.levels.find((l) => l.id === state.levelId);
-  return engine.chapterQuestions(course, lv.id, ui.reviewChapterIdx).map((q) => q.id);
+  return engine.filterByEnabled(engine.chapterQuestions(course, lv.id, ui.reviewChapterIdx), state.settings).map((q) => q.id);
 }
 
 function goToQuestion(id) {
@@ -1523,7 +1555,7 @@ function finishCardLearn(card) {
     }
     engine.switchMode(state, 'study');
   }
-  const cardQs = engine.cardQuestions(course, card.id);
+  const cardQs = engine.filterByEnabled(engine.cardQuestions(course, card.id), state.settings);
   const firstQ = cardQs[0];
   if (!firstQ) {
     const lv = course.levels.find((l) => l.id === state.levelId);
@@ -1573,7 +1605,7 @@ function enterComprehensive() {
   engine.switchMode(state, 'comprehensive');
   ui.entry = 'chapters';      // 综合题属于学习阶段
   ui.stage = 'comprehensive'; ui.gate = null; ui.feedback = null;
-  const qids = engine.consolidationQuestions(course, lv.id);
+  const qids = engine.filterByEnabled(engine.consolidationQuestions(course, lv.id, state.settings), state.settings);
   if (!qids.length) { enterWrongBank(); return; }
   goToQuestion(qids[0].id);
 }
@@ -1813,8 +1845,11 @@ function goNext() {
       ui.debtNotice = false;
       render();
     } else {
+      // 切到下一个欠债级别后，同样要把新队列第一题填进去，不能停在空题视图
       showToast(`继续补 ${r.next.name} 的欠债`);
-      ui.view = 'question'; ui.feedback = null; render();
+      const ndq = engine.getQueue(state, course, 'debt');
+      if (ndq[0]) { goToQuestion(ndq[0]); }
+      else { ui.view = 'question'; ui.feedback = null; render(); }
     }
     return;
   }
@@ -1856,7 +1891,7 @@ function goNext() {
       if (card) { showCard(card); return; }
       // 卡片和例题都已完成、但仍有本章题没做过：回到第一道未做的题。
       // 否则会直接结章，studiedIds 缺题导致 checkLevelClear 永远不通过。
-      const pending = engine.chapterQuestions(course, state.levelId, chIdx)
+      const pending = engine.filterByEnabled(engine.chapterQuestions(course, state.levelId, chIdx), state.settings)
         .find((q) => !ls.studiedIds.includes(q.id));
       if (pending) { goToQuestion(pending.id); return; }
     }
@@ -2207,18 +2242,32 @@ root.addEventListener('click', (e) => {
     if (values.apiKey) ui.noKeyNotice = false;
     if (changed && state) {
       engine.recomputeAllClears(state, course);
-      ui.pendingTypeChange = true; // 做完当前题再生效
       ui.debtNotice = engine.computeDebt(state, course, values).length > 0;
+      // 题型开关立即生效：当前题若被关掉，马上切到新队列，别让用户以为开关没用
+      const curQ = ui.view === 'question' && state.current.qid ? findQuestion(course, state.current.qid) : null;
+      if (curQ && !engine.questionEnabled(curQ, values)) {
+        ui.feedback = null; ui.exampleQ = null; ui.settingsOpen = false;
+        resumeFlow();
+        showToast('设置已保存 · 已按新题型重新筛题');
+        return;
+      }
+      // 当前例题所属题型被关掉：退回卡片
+      if (ui.view === 'example' && ui.exampleQ &&
+          !engine.questionEnabled({ type: 'choice', subtype: ui.exampleQ.subtype }, values)) {
+        ui.view = 'card'; ui.exampleQ = null; ui.feedback = null;
+      }
     }
     ui.settingsOpen = false;
     render();
-    showToast(changed ? '设置已保存 · 题型已更新，做完当前题生效' : '设置已保存');
+    showToast(changed ? '设置已保存 · 题型已更新' : '设置已保存');
     return;
   }
 
   if (act === 'start-debt') {
     const target = engine.startDebt(state, course, effectiveSettings());
     if (!target) { showToast('没有需要补的题型'); ui.debtNotice = false; render(); return; }
+    const qids = engine.getQueue(state, course, 'debt');
+    state.current.qid = qids[0] || null;
     ui.view = 'question'; ui.feedback = null; ui.answerDraft = ''; ui.selected = [];
     render();
     showToast(`补 ${target.levelName} 的${target.typeName}（只刷该题型）`);

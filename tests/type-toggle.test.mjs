@@ -135,5 +135,46 @@ check('关掉题型记录保留，再标债只补未做的', () => {
   assert.equal(fd.missing, fillQs.length - half.length, '只补未做的');
 });
 
+/* ---------- 6. 全链路题型过滤（防止 UI/检测池绕过开关） ---------- */
+check('examQuestionIds：按开启题型过滤习题与例题', () => {
+  const st = engine.createInitialState(course, 'all-filter');
+  st.settings = settingsWith(['fill']);
+  const ids = engine.examQuestionIds(course, 'primary', st.settings);
+  const all = engine.examQuestionIds(course, 'primary');
+  assert.ok(ids.length < all.length, '只开填空后检测池变小');
+  const qMap = new Map(course.levels[0].questions.map((q) => [q.id, q]));
+  assert.ok(ids.every((id) => !qMap.has(id) || engine.typeKeyOf(qMap.get(id)) === 'fill'), '检测池只有填空题');
+  assert.ok(ids.every((id) => !id.endsWith('-example')), '单选/不定项关掉后例题也不进池');
+});
+
+check('getQueue：study / comprehensive / grand / final 全部按题型过滤', () => {
+  const st = engine.createInitialState(course, 'all-filter-queue');
+  st.settings = settingsWith(['single']);
+  for (const mode of ['study', 'comprehensive', 'grand', 'final']) {
+    const ids = engine.getQueue(st, course, mode);
+    const qMap = new Map(course.levels.flatMap((l) => l.questions.map((q) => [q.id, q])));
+    const bad = ids.filter((id) => qMap.has(id) && engine.typeKeyOf(qMap.get(id)) !== 'single');
+    assert.equal(bad.length, 0, `${mode} 队列不含关闭题型`);
+  }
+});
+
+check('consolidationQuestions 传 settings 后按题型过滤', () => {
+  const all = engine.consolidationQuestions(course, 'primary');
+  const only = engine.consolidationQuestions(course, 'primary', settingsWith(['fill']));
+  assert.ok(only.length < all.length, '综合题池按题型缩小');
+  assert.ok(only.every((q) => engine.typeKeyOf(q) === 'fill'), '只剩开启题型');
+});
+
+check('markGrandQueueDone / markFinalQueueDone 只要求开启题型做完', () => {
+  const st = engine.createInitialState(course, 'grand-filter');
+  st.settings = settingsWith(['single']);
+  st.levelId = 'primary';
+  // 只把开启题型（单选）标记做过，填空题不做
+  const enabledIds = engine.examQuestionIds(course, 'primary', st.settings);
+  for (const id of enabledIds) st.attempts[id] = { count: 1 };
+  const r = engine.markGrandQueueDone(st, course);
+  assert.equal(r.allDone, true, '开启题型做完即视为大检测完成，不被关闭题型卡住');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

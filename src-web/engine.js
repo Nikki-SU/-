@@ -22,6 +22,9 @@ export const DEFAULT_SETTINGS = {
   model: 'gpt-4o-mini',
   enabledTypes: [...TYPE_KEYS_DEFAULT], // 题型开关：默认全开；只保留合法 key 的子集，且非空
   debtTypes: [],                        // 新开题型产生的欠债；还清一种销账移除。默认空=无欠债
+  readEnabled: true,                    // 朗读开关：开启时知识点卡片可朗读
+  readAuto: false,                      // 展示卡片时自动朗读（默认关，避免未经操作的自动播放）
+  readRate: 1,                          // 朗读倍速 0.5~5.0
 };
 
 /** 题目 → 题型 key。单选/不定项按 subtype 拆成 single/multi，其余直接用 q.type。未知返回 null。 */

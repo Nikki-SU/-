@@ -93,6 +93,7 @@ const ui = {
   activeStageId: null,    // 流程条当前展开在 30%~70% 区的大节点
   activeSubId: null,      // 内容区当前显示的小节点
   sidebarOpen: false,     // 窄屏抽屉目录是否展开
+  autoReadCardId: null,   // 已为其触发过自动朗读的卡片（避免重复触发）
 };
 
 /* ---------------- 工具 ---------------- */
@@ -140,6 +141,156 @@ function clearTimers() {
   if (ui.advanceTimer) clearTimeout(ui.advanceTimer);
   ui.multiTimer = null;
   ui.advanceTimer = null;
+}
+
+/* ---------------- 知识点朗读（Web Speech API，逐行高亮） ---------------- */
+// 朗读状态：token 用于让旧的异步回调失效；lines 为待朗读的行（纯文本），idx 为当前行。
+const readState = {
+  active: false,
+  cardId: null,
+  lines: [],
+  idx: -1,
+  token: 0,
+  utter: null,
+};
+
+function clampRate(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(5, Math.max(0.5, n));
+}
+
+/** 把富文本拆成可朗读的纯文本行：去掉图片/标签/加粗符号，保留可读字句。 */
+function speechLines(text) {
+  return String(text || '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')   // markdown 图片
+    .replace(/<img[^>]*>/gi, ' ')             // html 图片
+    .replace(/<br\s*\/?>/gi, '\n')            // 换行标签
+    .replace(/<[^>]+>/g, '')                  // 其它标签
+    .replace(/\*\*([^*]+)\*\*/g, '$1')        // 加粗
+    .split(/\n+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/** 停止朗读：撤销所有高亮、让旧回调失效。render=false 时不重绘（用于重绘前清理）。 */
+function stopReading(doRender = false) {
+  readState.token += 1;
+  readState.active = false;
+  readState.cardId = null;
+  readState.idx = -1;
+  readState.lines = [];
+  if (readState.utter) {
+    try { readState.utter.onend = null; readState.utter.onerror = null; } catch (e) {}
+    readState.utter = null;
+  }
+  try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (e) {}
+  if (doRender) render();
+}
+
+/** 高亮当前朗读行（lines 里每一项带 domIndex，对应 .read-line[data-line]）。 */
+function highlightReadLine(idx, scroll = true) {
+  root.querySelectorAll('.read-line.reading').forEach((el) => el.classList.remove('reading'));
+  const domIndex = readState.lines[idx] && readState.lines[idx].domIndex;
+  if (domIndex == null) return;
+  const el = root.querySelector(`.read-line[data-line="${domIndex}"]`);
+  if (el) {
+    el.classList.add('reading');
+    if (scroll) { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  }
+}
+
+/** 逐行朗读：一行结束再读下一行，自然衔接且能精确高亮当前行。 */
+function speakLine(idx) {
+  if (!readState.active) return;
+  const myToken = readState.token;
+  if (idx >= readState.lines.length) {
+    // 全部读完，安静收尾（只改按钮文案，不整页重绘，避免打断滚动位置）
+    readState.active = false;
+    readState.idx = -1;
+    readState.utter = null;
+    root.querySelectorAll('.read-line.reading').forEach((el) => el.classList.remove('reading'));
+    const btn = root.querySelector('[data-act="toggle-read"]');
+    if (btn) { btn.innerHTML = '🔊 朗读本卡'; btn.title = '朗读本卡片'; btn.classList.remove('reading'); }
+    return;
+  }
+  readState.idx = idx;
+  highlightReadLine(idx);
+  const u = new SpeechSynthesisUtterance(readState.lines[idx].text);
+  u.lang = 'zh-CN';
+  u.rate = clampRate(effectiveSettings().readRate);
+  u.pitch = 1;
+  u.onend = () => {
+    if (!readState.active || myToken !== readState.token) return;
+    speakLine(idx + 1);
+  };
+  u.onerror = () => {
+    // 出错（含被 cancel）时不续读，避免用户跳过后又自动读下去
+    if (!readState.active || myToken !== readState.token) return;
+    speakLine(idx + 1);
+  };
+  readState.utter = u;
+  try { window.speechSynthesis.speak(u); } catch (e) { /* 不支持则静默 */ }
+}
+
+/** 开始朗读当前知识卡片：从卡片的「图文+例子」正文取文本。 */
+function startReading() {
+  const s = effectiveSettings();
+  if (s.readEnabled === false) return;
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+    showToast('当前浏览器不支持朗读', 'warn');
+    return;
+  }
+  const lv = course && currentLevel();
+  if (!lv) return;
+  const card = lv.cards.find((c) => c.id === ui.cardId) || lv.cards[0];
+  if (!card) return;
+  const parts = splitCardContent(card.content);
+  const rawLines = parts.learn.split(/\n+/);
+  const lines = [];
+  rawLines.forEach((raw, i) => {
+    speechLines(raw).forEach((text) => lines.push({ text, domIndex: i }));
+  });
+  if (!lines.length) { showToast('本卡没有可朗读的文字'); return; }
+  stopReading();
+  readState.active = true;
+  readState.cardId = card.id;
+  readState.lines = lines;
+  speakLine(0);
+}
+
+/** 重绘前同步朗读：离开卡片或换了卡片就停止（跳过即不再续读）。 */
+function syncReadingBeforeRender() {
+  if (readState.active && (ui.view !== 'card' || readState.cardId !== ui.cardId)) {
+    stopReading(false);
+  }
+  if (ui.view !== 'card') ui.autoReadCardId = null;
+}
+
+/** 重绘后：若开启自动朗读且是「新展示」的卡片，自动开始朗读一次。 */
+function maybeAutoRead() {
+  if (ui.view !== 'card') return;
+  const s = effectiveSettings();
+  if (s.readEnabled === false || !s.readAuto) return;
+  if (ui.autoReadCardId === ui.cardId) return;
+  ui.autoReadCardId = ui.cardId;
+  startReading();
+}
+
+/** 试听：用一段固定中文句子按当前倍速播放，供用户找到合适速度。 */
+function playReadSample() {
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+    showToast('当前浏览器不支持朗读', 'warn');
+    return;
+  }
+  const slider = document.getElementById('set-read-rate');
+  const rate = clampRate(slider ? slider.value : effectiveSettings().readRate);
+  try { window.speechSynthesis.cancel(); } catch (e) {}
+  const u = new SpeechSynthesisUtterance('你好，这是一段朗读倍速试听。这是正常语速下的中文句子，你可以调节速度，找到最适合自己的朗读节奏。');
+  u.lang = 'zh-CN';
+  u.rate = rate;
+  u.pitch = 1;
+  try { window.speechSynthesis.speak(u); } catch (e) { showToast('试听播放失败', 'warn'); }
 }
 
 function showToast(msg, type = 'ok') {
@@ -426,9 +577,12 @@ function renderDebtNotice() {
 
 function render() {
   if (!course) {
+    stopReading();
     root.innerHTML = renderWelcome();
     return;
   }
+  // 朗读同步：离开卡片 / 换卡即停止（跳过不续读）
+  syncReadingBeforeRender();
   // 欠债是状态机硬门禁：任何渲染前都检查，非 debt 模式有欠债就强制进入还债
   if (enforceDebtGate()) { /* 已切到 debt 模式，下方按新状态渲染 */ }
   const lv = currentLevel();
@@ -443,6 +597,14 @@ function render() {
     .type-toggle input{accent-color:var(--accent,#d97757);width:15px;height:15px}
     .debt-notice{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;max-width:820px;margin:0 auto 16px;padding:10px 14px;border:1px solid #f0d59a;border-radius:var(--r-md);background:#fff9e8;color:#8a5a00;font-size:var(--fs-2);line-height:1.5}
     .debt-notice .btn{flex:none}
+    .read-line{display:block;border-radius:6px;padding:1px 5px;margin:0 -5px;transition:background .18s ease,box-shadow .18s ease}
+    .read-line.reading{background:var(--primary-soft,#f6ded7);box-shadow:inset 3px 0 0 var(--primary,#d97757)}
+    .read-btn.reading{color:var(--primary-deep,#c46343);border-color:var(--primary-line,#ecc4b6)}
+    .check-line{display:flex;align-items:center;gap:9px;font-size:var(--fs-2);line-height:1.7;cursor:pointer}
+    .check-line input{accent-color:var(--accent,#d97757);width:16px;height:16px}
+    .read-rate-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:var(--fs-2)}
+    .read-rate-row b{min-width:42px;color:var(--primary-deep,#c46343)}
+    .read-rate-row input[type=range]{flex:1;min-width:150px;accent-color:var(--accent,#d97757)}
     </style>
     ${renderHeader(lv)}
     ${store.getWarning() ? `<div class="storage-notice slim">⚠ ${escapeHtml(store.getWarning())}</div>` : ''}
@@ -474,6 +636,9 @@ function render() {
     const parts = draftParts(ui.answerDraft, blanks.length);
     blanks.forEach((el, i) => { el.value = parts[i] || ''; });
   }
+  // 朗读：重绘后恢复高亮（不滚动），并在新展示的卡片上按设置自动朗读
+  if (readState.active) highlightReadLine(readState.idx, false);
+  maybeAutoRead();
 }
 
 function renderWelcome() {
@@ -682,19 +847,30 @@ function renderCardView(lv) {
   ui.cardId = card.id;
   const parts = splitCardContent(card.content);
   const chIdx = engine.currentChapterIndex(state, course, lv.id);
+  const s = effectiveSettings();
+  // 逐行包裹，便于朗读时高亮当前行；行号与 speechLines 的 domIndex 对齐
+  const rawLines = parts.learn.split(/\n+/);
+  const bodyHtml = rawLines.map((raw, i) => `<span class="read-line" data-line="${i}">${rich(raw) || '&nbsp;'}</span>`).join('');
+  const isReading = readState.active && readState.cardId === card.id;
+  const readBtn = s.readEnabled === false ? '' : `
+    <button class="btn ghost sm read-btn ${isReading ? 'reading' : ''}" data-act="toggle-read" title="${isReading ? '停止朗读' : '朗读本卡片'}">
+      ${isReading ? '⏸ 停止朗读' : '🔊 朗读本卡'}
+    </button>`;
   return `
     <div class="study-view card-study">
       <div class="study-eyebrow"><span class="eyebrow-line"></span>第 ${chIdx + 1} 章 · 学习卡片</div>
       <h2 class="only-title">${escapeHtml(card.title)}</h2>
       <article class="learn-card">
-        <div class="learn-card-body card-rich">${rich(parts.learn) || '<span class="dim">（内容为空）</span>'}</div>
+        <div class="learn-card-body card-rich">${bodyHtml || '<span class="dim">（内容为空）</span>'}</div>
       </article>
       <div class="card-actions">
+        ${readBtn}
         ${parts.example
           ? `<button class="btn primary" data-act="card-example">做本卡例题 <span class="btn-arrow">→</span></button>`
           : `<button class="btn primary" data-act="card-done">学完，开始做题 <span class="btn-arrow">→</span></button>`}
       </div>
       ${parts.example ? '<p class="action-hint">建议先做例题巩固，再进入习题</p>' : ''}
+      ${s.readEnabled !== false && s.readAuto ? '<p class="action-hint">已开启自动朗读，进入卡片将自动开始</p>' : ''}
     </div>
   `;
 }
@@ -1069,6 +1245,17 @@ function renderSettings() {
             return `<label class="type-toggle"><input type="checkbox" data-type-key="${k}" ${on ? 'checked' : ''}><span>${engine.typeKeyLabel(k)}</span></label>`;
           }).join('')}</div>
           <div class="settings-hint">至少保留一种题型。新开题型会要求从初级补到当前级别（只刷该题型，不看卡片）。</div>
+        </div>
+        <div class="settings-block">
+          <div class="settings-label">朗读（知识点卡片）</div>
+          <label class="check-line"><input type="checkbox" id="set-read-enabled" ${s.readEnabled !== false ? 'checked' : ''}> 启用朗读功能</label>
+          <label class="check-line"><input type="checkbox" id="set-read-auto" ${s.readAuto ? 'checked' : ''}> 展示卡片时自动朗读</label>
+          <div class="read-rate-row">
+            <span>朗读倍速 <b id="read-rate-value">${clampRate(s.readRate).toFixed(1)}×</b></span>
+            <input type="range" id="set-read-rate" min="0.5" max="5" step="0.1" value="${clampRate(s.readRate)}">
+            <button class="btn ghost sm" data-act="test-read-rate">▶ 试听</button>
+          </div>
+          <div class="settings-hint">范围 0.5×–5.0×，拖动后点「试听」体验，觉得合适直接保存即可。</div>
         </div>
         <div class="settings-block">
           <div class="settings-label">AI 判题（填空 / 问答 / 名词解释）</div>
@@ -1895,7 +2082,17 @@ root.addEventListener('click', (e) => {
     importMarkdown(POPULATION_MARKDOWN, '人口理论与思想_两书精读.md');
     return;
   }
-  if (act === 'open-settings') { ui.settingsOpen = true; render(); return; }
+  if (act === 'open-settings') { stopReading(); ui.settingsOpen = true; render(); return; }
+  if (act === 'test-read-rate') { playReadSample(); return; }
+  if (act === 'toggle-read') {
+    if (readState.active) stopReading(true);
+    else {
+      startReading();
+      ui.autoReadCardId = ui.cardId; // 手动触发后不再被自动朗读重复启动
+      render();
+    }
+    return;
+  }
   if (act === 'open-import') { ui.importOpen = true; ui.coursesOpen = false; render(); return; }
   if (act === 'open-courses') { ui.coursesOpen = true; render(); return; }
   if (act === 'choose-directory') { pickDirFlow(); return; }
@@ -1955,6 +2152,9 @@ root.addEventListener('click', (e) => {
       model: document.getElementById('set-model').value.trim() || pickedModel || engine.DEFAULT_SETTINGS.model,
       enabledTypes: after,
       debtTypes,
+      readEnabled: document.getElementById('set-read-enabled') ? document.getElementById('set-read-enabled').checked : true,
+      readAuto: !!(document.getElementById('set-read-auto') && document.getElementById('set-read-auto').checked),
+      readRate: clampRate(document.getElementById('set-read-rate') ? document.getElementById('set-read-rate').value : 1),
     };
     // 设置是全局的：欢迎页（无课程）也必须先写 localStorage，刷新 / 换课程都还在
     store.writeGlobalSettings(values);
@@ -2265,7 +2465,10 @@ root.addEventListener('click', (e) => {
 });
 
 root.addEventListener('input', (e) => {
-  if (e.target.id === 'answer-input') {
+  if (e.target.id === 'set-read-rate') {
+    const label = document.getElementById('read-rate-value');
+    if (label) label.textContent = clampRate(e.target.value).toFixed(1) + '×';
+  } else if (e.target.id === 'answer-input') {
     ui.answerDraft = e.target.value;
   } else if (e.target.matches('.fill-blank-input')) {
     // 每空独立输入，草稿仍按「；」合并，提交/判卷/错题流程完全复用

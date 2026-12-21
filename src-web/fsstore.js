@@ -111,6 +111,13 @@ export function writeGlobalSettings(settings) {
     clean.debtTypes = Array.isArray(settings.debtTypes)
       ? [...new Set(VALID.filter((k) => settings.debtTypes.includes(k)))] : [];
   }
+  // 朗读设置：开关 / 自动朗读 / 倍速（限制在 0.5~5.0）
+  if ('readEnabled' in settings) clean.readEnabled = !!settings.readEnabled;
+  if ('readAuto' in settings) clean.readAuto = !!settings.readAuto;
+  if ('readRate' in settings) {
+    const r = Number(settings.readRate);
+    clean.readRate = Number.isFinite(r) ? Math.min(5, Math.max(0.5, r)) : 1;
+  }
   return lsSet(LS_GLOBAL_SETTINGS, JSON.stringify(clean));
 }
 
